@@ -1,0 +1,30 @@
+name: 缠论二买
+description: 一买后反弹回踩不破前低 — 中枢确认后的二买点
+timeframes: [1d, 60m]
+signals:
+  - when: "chanlun.get('buy_points') and len([bp for bp in chanlun.get('buy_points', []) if bp.get('type') == 'second']) > 0"
+    emit:
+      direction: long
+      confidence: 0.7
+      horizon: short
+      rationale_hint: 缠论二买：反弹后回踩不破一买低点，中枢上方确认
+      entry: close
+      stop_loss: "low"
+      take_profit:
+        - "chanlun['centers'][-1]['top'] * 1.05 if chanlun.get('centers') else close * 1.1"
+drawings:
+  - kind: hline
+    at: "low"
+    label: 二买止损位
+    style:
+      color: "#dc2626"
+      dash: true
+  - kind: zone
+    from_structure: latest_center
+    label: 中枢区间
+    style:
+      color: "#9333ea"
+      fill: "#9333ea20"
+llm:
+  system_hint: 说明二买与一买的关系，中枢震荡的级别
+  fields: [narrative, risk]

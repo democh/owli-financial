@@ -1,0 +1,30 @@
+name: 缠论三买
+description: 突破中枢后回踩不进入中枢 — 最强买点
+timeframes: [1d, 60m]
+signals:
+  - when: "chanlun.get('buy_points') and len([bp for bp in chanlun.get('buy_points', []) if bp.get('type') == 'third']) > 0"
+    emit:
+      direction: long
+      confidence: 0.78
+      horizon: short
+      rationale_hint: 缠论三买：突破中枢后回踩不回中枢内，趋势加速买点
+      entry: close
+      stop_loss: "chanlun['centers'][-1]['top'] if chanlun.get('centers') else low"
+      take_profit:
+        - "close + 2 * (close - (chanlun['centers'][-1]['top'] if chanlun.get('centers') else close))"
+drawings:
+  - kind: zone
+    from_structure: latest_center
+    label: 突破中枢
+    style:
+      color: "#9333ea"
+      fill: "#9333ea20"
+  - kind: hline
+    at: "chanlun['centers'][-1]['top'] if chanlun.get('centers') else low"
+    label: 三买止损位（中枢上沿）
+    style:
+      color: "#dc2626"
+      dash: true
+llm:
+  system_hint: 强调三买的可靠性最高，结合量能和中枢级别判断
+  fields: [narrative, risk, center_level]

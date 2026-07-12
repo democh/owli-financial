@@ -1,0 +1,31 @@
+name: 量价背离
+description: 量价背离检测 — 价格创新高/低但成交量未确认
+timeframes: [1d]
+inputs:
+  lookback: 20
+  vol_threshold: 0.7
+signals:
+  - when: "high >= max(ma[20] if ma.get(20) else 0, close) and volume < volume * vol_threshold"
+    emit:
+      direction: short
+      confidence: 0.55
+      horizon: medium
+      rationale_hint: 价格处于高位但量能萎缩，顶部量价背离
+  - when: "low <= min(ma[20] if ma.get(20) else close, close) and rsi < 35"
+    emit:
+      direction: long
+      confidence: 0.55
+      horizon: medium
+      rationale_hint: 价格创新低但 RSI 出现底部背离迹象
+drawings:
+  - kind: hline
+    at: "ma[20]"
+    label: "MA20 参考位"
+    style: { color: '#2563eb', dash: true }
+  - kind: hline
+    at: "close"
+    label: "当前价位"
+    style: { color: '#6b7280' }
+llm:
+  system_hint: 结合近 10 根量价关系、MACD 柱状体变化分析背离可靠性
+  fields: [narrative, risk, divergence_type]

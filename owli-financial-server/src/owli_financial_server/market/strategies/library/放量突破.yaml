@@ -1,0 +1,42 @@
+name: 放量突破
+description: 量比放大 + 突破布林上轨/前高 — 量价配合的动量突破
+timeframes: [1d, 60m]
+inputs:
+  vol_ratio_min: 1.5
+signals:
+  - when: "vol_ratio >= vol_ratio_min and boll is not None and close > boll['upper'] and macd is not None and macd['macd'] > 0"
+    emit:
+      direction: long
+      confidence: 0.7
+      horizon: short
+      rationale_hint: 放量突破布林上轨，量价齐升做多
+      entry: close
+      stop_loss: "boll['mid']"
+      take_profit:
+        - "close + 2 * (boll['upper'] - boll['mid'])"
+  - when: "vol_ratio >= vol_ratio_min and boll is not None and close < boll['lower'] and macd is not None and macd['macd'] < 0"
+    emit:
+      direction: short
+      confidence: 0.7
+      horizon: short
+      rationale_hint: 放量跌破布林下轨，恐慌性抛售做空
+      entry: close
+      stop_loss: "boll['mid']"
+      take_profit:
+        - "close - 2 * (boll['mid'] - boll['lower'])"
+drawings:
+  - kind: hline
+    at: "boll['upper']"
+    label: 突破位
+    style:
+      color: "#dc2626"
+      dash: true
+  - kind: hline
+    at: "boll['mid']"
+    label: 止损位
+    style:
+      color: "#2563eb"
+      dash: true
+llm:
+  system_hint: 放量突破需确认是真突破还是诱多/诱空，结合后续量能持续判断
+  fields: [narrative, risk]

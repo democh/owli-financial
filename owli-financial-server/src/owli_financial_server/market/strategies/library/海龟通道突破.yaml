@@ -1,0 +1,56 @@
+name: 海龟通道突破
+description: 唐奇安通道20日新高突破 + ATR止损 — 经典趋势跟踪系统
+timeframes: [1d]
+inputs:
+  channel_period: 20
+  atr_stop_mult: 2.0
+signals:
+  - when: "donchian is not None and close > donchian['upper'] and atr is not None and (rsi is None or rsi < 75)"
+    emit:
+      direction: long
+      confidence: 0.6
+      horizon: short
+      rationale_hint: 突破20日唐奇安通道上轨，趋势跟踪做多
+      entry: close
+      stop_loss: "close - atr_stop_mult * atr"
+      take_profit:
+        - "close + 2 * atr_stop_mult * atr"
+        - "close + 4 * atr_stop_mult * atr"
+  - when: "donchian is not None and close < donchian['lower'] and atr is not None and (rsi is None or rsi > 25)"
+    emit:
+      direction: short
+      confidence: 0.6
+      horizon: short
+      rationale_hint: 跌破20日唐奇安通道下轨，趋势跟踪做空
+      entry: close
+      stop_loss: "close + atr_stop_mult * atr"
+      take_profit:
+        - "close - 2 * atr_stop_mult * atr"
+        - "close - 4 * atr_stop_mult * atr"
+drawings:
+  - kind: hline
+    at: "donchian['upper']"
+    label: 通道上轨（突破位）
+    style:
+      color: "#dc2626"
+      dash: true
+  - kind: hline
+    at: "donchian['mid']"
+    label: 通道中轨
+    style:
+      color: "#6b7280"
+      dash: true
+  - kind: hline
+    at: "donchian['lower']"
+    label: 通道下轨
+    style:
+      color: "#16a34a"
+      dash: true
+  - kind: hline
+    at: "close - atr_stop_mult * atr"
+    label: ATR止损
+    style:
+      color: "#ef4444"
+llm:
+  system_hint: 海龟系统的胜率约30-40%，盈亏比>2:1，需严格执行止损
+  fields: [narrative, risk, turtle_rule]

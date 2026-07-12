@@ -1,0 +1,43 @@
+name: 均线多头排列
+description: MA5>MA10>MA20>MA60多头排列 + 回踩MA5 — 纯趋势跟随
+timeframes: [1d]
+signals:
+  - when: "ma.get(5) and ma.get(10) and ma.get(20) and ma.get(60) and ma[5] > ma[10] and ma[10] > ma[20] and ma[20] > ma[60] and close > ma[5] and (rsi is None or rsi < 70)"
+    emit:
+      direction: long
+      confidence: 0.65
+      horizon: short
+      rationale_hint: 均线完美多头排列 + 价格站上短期均线，强势趋势做多
+      entry: close
+      stop_loss: "ma[10]"
+      take_profit:
+        - "close + 1.5 * (close - ma[10])"
+        - "close + 3 * (close - ma[10])"
+drawings:
+  - kind: hline
+    at: "ma[5]"
+    label: MA5 支撑
+    style:
+      color: "#2563eb"
+      dash: true
+  - kind: hline
+    at: "ma[10]"
+    label: MA10 止损
+    style:
+      color: "#9333ea"
+      dash: true
+  - kind: hline
+    at: "ma[20]"
+    label: MA20 趋势
+    style:
+      color: "#d97706"
+      dash: true
+  - kind: hline
+    at: "ma[60]"
+    label: MA60 牛熊
+    style:
+      color: "#16a34a"
+      dash: true
+llm:
+  system_hint: 多头排列的强度取决于均线间距和斜率，结合量能判断
+  fields: [narrative, risk]

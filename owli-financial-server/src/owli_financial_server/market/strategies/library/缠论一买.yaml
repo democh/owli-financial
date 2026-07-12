@@ -1,0 +1,31 @@
+name: 缠论一买
+description: 下跌趋势末端背驰买点 — MACD面积递减 + 价格创新低
+timeframes: [1d, 60m]
+inputs:
+  min_center_pens: 3
+signals:
+  - when: "chanlun.get('buy_points') and len([bp for bp in chanlun.get('buy_points', []) if bp.get('type') == 'first']) > 0"
+    emit:
+      direction: long
+      confidence: 0.75
+      horizon: medium
+      rationale_hint: 缠论一买：下跌趋势末端出现背驰，趋势反转买点
+      entry: close
+      stop_loss: "low"
+      take_profit:
+        - "chanlun['centers'][-1]['top'] if chanlun.get('centers') else close * 1.1"
+drawings:
+  - kind: annotation
+    from_structure: latest_divergence
+    label: 背驰买点
+    style:
+      color: "#dc2626"
+  - kind: zone
+    from_structure: latest_center
+    label: 最近中枢
+    style:
+      color: "#9333ea"
+      fill: "#9333ea20"
+llm:
+  system_hint: 用缠论框架解释背驰类型（盘整背驰/趋势背驰）和中枢级别
+  fields: [narrative, risk, chanlun_type]

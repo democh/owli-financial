@@ -1,0 +1,75 @@
+name: 震荡区间高抛低吸
+description: 窄幅震荡格局中，在支撑/阻力区间内高抛低吸，结合KDJ超买超卖和MACD动能过滤
+timeframes: [1d, 60m]
+inputs:
+  rsi_oversold: 35
+  rsi_overbought: 65
+  kdj_j_oversold: 20
+  kdj_j_overbought: 80
+signals:
+  - when: "close is not None and rsi is not None and kdj is not None and macd is not None and rsi < rsi_oversold and kdj.get('j', 100) < kdj_j_oversold and macd['hist'] > 0"
+    emit:
+      direction: long
+      confidence: 0.65
+      horizon: short
+      rationale_hint: 超卖区反弹，RSI+KDJ双底+MACD红柱，短线做多
+      entry: close
+      stop_loss: "close * 0.97"
+      take_profit:
+        - "boll['mid']"
+        - "boll['upper']"
+  - when: "close is not None and rsi is not None and kdj is not None and macd is not None and rsi > rsi_overbought and kdj.get('j', 0) > kdj_j_overbought and macd['hist'] < 0"
+    emit:
+      direction: short
+      confidence: 0.6
+      horizon: short
+      rationale_hint: 超买区回调，RSI+KDJ双顶+MACD绿柱，短线做空
+      entry: close
+      stop_loss: "close * 1.03"
+      take_profit:
+        - "boll['mid']"
+        - "boll['lower']"
+  - when: "close is not None and boll is not None and close < boll['lower'] and rsi is not None and rsi < 30"
+    emit:
+      direction: long
+      confidence: 0.7
+      horizon: short
+      rationale_hint: 跌破下轨+深度超卖，超跌反弹机会
+      entry: close
+      stop_loss: "close * 0.95"
+      take_profit:
+        - "boll['mid']"
+        - "boll['upper']"
+  - when: "close is not None and boll is not None and close > boll['upper'] and rsi is not None and rsi > 70"
+    emit:
+      direction: short
+      confidence: 0.7
+      horizon: short
+      rationale_hint: 突破上轨+深度超买，超涨回落机会
+      entry: close
+      stop_loss: "close * 1.05"
+      take_profit:
+        - "boll['mid']"
+        - "boll['lower']"
+drawings:
+  - kind: hline
+    at: "boll['upper']"
+    label: 上轨-超买做空区
+    style:
+      color: "#ef4444"
+      dash: true
+  - kind: hline
+    at: "boll['mid']"
+    label: 中轨-目标位
+    style:
+      color: "#2563eb"
+      width: 1
+  - kind: hline
+    at: "boll['lower']"
+    label: 下轨-超卖做多区
+    style:
+      color: "#22c55e"
+      dash: true
+llm:
+  system_hint: 震荡区间策略仅适用于横盘整理格局，一旦放量突破区间上下轨，策略失效需切换为趋势策略
+  fields: [narrative, risk, pattern_name]

@@ -1,0 +1,33 @@
+name: 突破回踩做多
+description: 突破回踩做多（新高突破后回踩确认）
+timeframes: [1d, 60m]
+inputs:
+  lookback_high: 20
+  vol_min: 1.2
+signals:
+  - when: "boll is not None and close > boll['upper'] * 0.995 and macd is not None and macd['macd'] > 0"
+    emit:
+      direction: long
+      confidence: 0.6
+      horizon: short
+      rationale_hint: 收盘接近或突破布林上轨且 MACD 红柱扩张，动能确认
+      entry: close
+      stop_loss: "boll['mid']"
+      take_profit:
+        - "close + 1.5 * (boll['upper'] - boll['mid'])"
+drawings:
+  - kind: hline
+    at: "boll['upper']"
+    label: 突破位（BOLL 上轨）
+    style:
+      color: "#dc2626"
+      dash: true
+  - kind: hline
+    at: "boll['mid']"
+    label: 回踩位（BOLL 中轨）
+    style:
+      color: "#2563eb"
+      dash: true
+llm:
+  system_hint: 突破成立需要量能配合，请结合近 3 根 volume 判断
+  fields: [narrative, risk]

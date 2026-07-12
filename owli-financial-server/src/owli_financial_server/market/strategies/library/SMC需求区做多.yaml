@@ -1,0 +1,30 @@
+name: SMC需求区做多
+description: SMC 需求区回踩做多（订单块 + BOS 结构确认）
+timeframes: [1h, 15m]
+inputs: {}
+signals:
+  - when: "len(structure.get('bos', [])) > 0 and structure['bos'][-1]['direction'] == 'up' and len(structure.get('orderBlocks', [])) > 0 and structure['orderBlocks'][-1]['direction'] == 'bull' and close <= structure['orderBlocks'][-1]['top']"
+    emit:
+      direction: long
+      confidence: 0.7
+      horizon: short
+      rationale_hint: 结构 BOS 向上后回撤至看涨订单块内，符合 SMC 需求区做多
+      entry: close
+      stop_loss: "structure['orderBlocks'][-1]['bottom']"
+      take_profit:
+        - "structure['bos'][-1]['price']"
+drawings:
+  - kind: demand
+    from_structure: latest_ob
+    label: 看涨订单块
+    style:
+      color: "#16a34a"
+  - kind: hline
+    from_structure: latest_bos
+    label: BOS 目标
+    style:
+      color: "#2563eb"
+      dash: true
+llm:
+  system_hint: 使用 SMC 框架（BOS/OB/流动性）解释入场逻辑与失效条件
+  fields: [narrative, risk]

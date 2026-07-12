@@ -1,0 +1,48 @@
+name: 布林带收缩突破
+description: 布林带带宽收窄后突破 — 波动率收缩后的方向性爆发
+timeframes: [1d, 60m]
+inputs:
+  squeeze_threshold: 0.05
+signals:
+  - when: "boll is not None and bandwidth is not None and bandwidth.get('squeeze', False) and close > boll['upper'] and macd is not None and macd['macd'] > 0"
+    emit:
+      direction: long
+      confidence: 0.7
+      horizon: short
+      rationale_hint: 布林带收缩后突破上轨，波动率扩张做多
+      entry: close
+      stop_loss: "boll['mid']"
+      take_profit:
+        - "close + 2 * (boll['upper'] - boll['mid'])"
+  - when: "boll is not None and bandwidth is not None and bandwidth.get('squeeze', False) and close < boll['lower'] and macd is not None and macd['macd'] < 0"
+    emit:
+      direction: short
+      confidence: 0.7
+      horizon: short
+      rationale_hint: 布林带收缩后跌破下轨，波动率扩张做空
+      entry: close
+      stop_loss: "boll['mid']"
+      take_profit:
+        - "close - 2 * (boll['mid'] - boll['lower'])"
+drawings:
+  - kind: hline
+    at: "boll['upper']"
+    label: 突破位 BOLL上轨
+    style:
+      color: "#dc2626"
+      dash: true
+  - kind: hline
+    at: "boll['mid']"
+    label: 中轨止损
+    style:
+      color: "#2563eb"
+      dash: true
+  - kind: hline
+    at: "boll['lower']"
+    label: 下轨支撑
+    style:
+      color: "#16a34a"
+      dash: true
+llm:
+  system_hint: 布林带收缩突破需配合量能放大确认，假突破风险较高
+  fields: [narrative, risk]

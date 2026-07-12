@@ -1,0 +1,30 @@
+name: RSI底背离
+description: 价格创新低但RSI不创新低 — 底部反转信号
+timeframes: [1d, 60m]
+signals:
+  - when: "divergence is not None and divergence.get('type') == 'bull_div'"
+    emit:
+      direction: long
+      confidence: 0.7
+      horizon: medium
+      rationale_hint: RSI底背离：价格创新低但RSI指标未创新低，底部动能衰竭
+      entry: close
+      stop_loss: "divergence.get('price_low2', low) * 0.98"
+      take_profit:
+        - "divergence.get('price_low1', close)"
+        - "close + 2 * (close - low)"
+drawings:
+  - kind: annotation
+    at: "divergence.get('price_low2', low)"
+    label: RSI底背离
+    style:
+      color: "#dc2626"
+  - kind: hline
+    at: "divergence.get('price_low1', close)"
+    label: 前低参考
+    style:
+      color: "#9333ea"
+      dash: true
+llm:
+  system_hint: 底背离可靠性与背离跨度正相关，需结合成交量和MACD柱确认
+  fields: [narrative, risk, divergence_span]

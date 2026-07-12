@@ -1,0 +1,33 @@
+name: 均线死叉做空
+description: 均线死叉做空（趋势反转）
+timeframes: [1d]
+inputs:
+  ma_fast: 5
+  ma_slow: 20
+  rsi_min: 45
+signals:
+  - when: "ma[ma_fast] is not None and ma[ma_slow] is not None and ma[ma_fast] < ma[ma_slow] and close < ma[ma_slow] and (rsi is None or rsi < rsi_min)"
+    emit:
+      direction: short
+      confidence: 0.6
+      horizon: short
+      rationale_hint: 短均线跌破长均线 + 现价失守长均线，趋势转空，逢反弹做空
+      entry: close
+      stop_loss: "ma[ma_slow]"
+      take_profit:
+        - "close - 2 * ((ma[ma_slow] or close) - close)"
+drawings:
+  - kind: hline
+    at: "ma[ma_slow]"
+    label: "空头压力 MA{ma_slow}"
+    style:
+      color: "#dc2626"
+      dash: true
+  - kind: supply
+    from_structure: nearest_swing_high
+    label: 供给区（近期波峰）
+    style:
+      color: "#dc2626"
+llm:
+  system_hint: 结合成交量确认死叉是否有效，指出无效突破的过滤方法
+  fields: [narrative, risk]

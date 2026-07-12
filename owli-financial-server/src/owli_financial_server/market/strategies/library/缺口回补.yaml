@@ -1,0 +1,41 @@
+name: 缺口回补
+description: 跳空缺口检测与回补交易 — A股常见短线策略
+timeframes: [1d]
+inputs:
+  gap_threshold: 0.02
+signals:
+  - when: "(open - prev_close) / prev_close > gap_threshold and close < open"
+    emit:
+      direction: short
+      confidence: 0.55
+      horizon: short
+      rationale_hint: 向上跳空缺口后当日回落，缺口回补做空
+      entry: close
+      stop_loss: "high"
+      take_profit:
+        - "prev_close"
+  - when: "(prev_close - open) / prev_close > gap_threshold and close > open"
+    emit:
+      direction: long
+      confidence: 0.55
+      horizon: short
+      rationale_hint: 向下跳空缺口后当日回升，缺口回补做多
+      entry: close
+      stop_loss: "low"
+      take_profit:
+        - "prev_close"
+drawings:
+  - kind: hline
+    at: "prev_close"
+    label: 缺口回补目标
+    style:
+      color: "#2563eb"
+      dash: true
+  - kind: hline
+    at: "open"
+    label: 当日开盘
+    style:
+      color: "#d97706"
+llm:
+  system_hint: 缺口类型（突破/中继/衰竭）决定回补概率，结合量能判断
+  fields: [narrative, risk, gap_type]

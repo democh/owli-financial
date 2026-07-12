@@ -1,0 +1,39 @@
+name: 主升浪回踩做多
+description: 主升浪回踩均线做多（趋势跟随）
+timeframes: [1d, 1h]
+inputs:
+  ma_fast: 20
+  ma_slow: 60
+  rsi_max: 55
+signals:
+  - when: "ma[ma_fast] > ma[ma_slow] and close > ma[ma_fast] and rsi is not None and rsi < rsi_max"
+    emit:
+      direction: long
+      confidence: 0.65
+      horizon: short
+      rationale_hint: 均线多头 + 回踩短均线 + RSI 中性，多头结构未破坏，趋势顺势做多
+      entry: close
+      stop_loss: "min(ma[ma_slow] or 0, low)"
+      take_profit:
+        - "close + 2 * (close - (ma[ma_slow] or close))"
+drawings:
+  - kind: hline
+    at: "ma[ma_fast]"
+    label: "回踩支撑 MA{ma_fast}"
+    style:
+      color: "#2563eb"
+      dash: true
+  - kind: hline
+    at: "ma[ma_slow]"
+    label: "趋势支撑 MA{ma_slow}"
+    style:
+      color: "#9333ea"
+      dash: true
+  - kind: demand
+    from_structure: nearest_swing_low
+    label: 需求区（近期波谷）
+    style:
+      color: "#16a34a"
+llm:
+  system_hint: 结合近 5 根量价和均线关系，说明是否应买入并给出止损理由
+  fields: [narrative, risk]

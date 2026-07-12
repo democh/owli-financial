@@ -1,0 +1,20 @@
+{
+  "name": "owli-financial-desktop",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Owli Financial \u684c\u9762\u7aef\u5e94\u7528 \u2014 \u57fa\u4e8e Tauri 2.0",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "tauri": "tauri",
+    "icon": "tauri icon ../owli-financial-frontend/public/favicon.ico"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2",
+    "@tauri-apps/plugin-shell": "^2"
+  }
+}

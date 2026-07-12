@@ -1,0 +1,31 @@
+name: 双底W形态
+description: 两次探底不破前低 + 颈线突破 — 经典反转形态
+timeframes: [1d, 60m]
+signals:
+  - when: "len(structure.get('swingLows', [])) >= 2 and abs(structure['swingLows'][-1]['price'] - structure['swingLows'][-2]['price']) / close < 0.03 and close > structure['swingLows'][-1]['price'] and macd is not None and macd['macd'] > 0"
+    emit:
+      direction: long
+      confidence: 0.68
+      horizon: short
+      rationale_hint: 双底形态：两次低点接近 + MACD红柱 + 颈线突破
+      entry: close
+      stop_loss: "structure['swingLows'][-1]['price'] * 0.99"
+      take_profit:
+        - "close + (close - structure['swingLows'][-1]['price'])"
+        - "close + 2 * (close - structure['swingLows'][-1]['price'])"
+drawings:
+  - kind: hline
+    from_structure: nearest_swing_low
+    label: 双底支撑
+    style:
+      color: "#16a34a"
+      dash: true
+  - kind: hline
+    at: "structure['swingLows'][-2]['price'] if len(structure.get('swingLows', [])) >= 2 else low"
+    label: 前低参考
+    style:
+      color: "#9333ea"
+      dash: true
+llm:
+  system_hint: 双底可靠性取决于两次探底的时间跨度和成交量变化
+  fields: [narrative, risk, pattern_quality]

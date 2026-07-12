@@ -1,0 +1,31 @@
+name: K线反转形态
+description: K 线反转形态（锤子线 / 吞没 / 十字星等）+ RSI 超卖/超买信号
+timeframes: [1d]
+inputs:
+  rsi_ob: 75
+  rsi_os: 30
+signals:
+  - when: "rsi < rsi_os and len([p for p in patterns if p.get('sentiment') == 'bullish']) > 0"
+    emit:
+      direction: long
+      confidence: 0.60
+      horizon: short
+      rationale_hint: RSI 超卖 + 出现看涨反转形态
+  - when: "rsi > rsi_ob and len([p for p in patterns if p.get('sentiment') == 'bearish']) > 0"
+    emit:
+      direction: short
+      confidence: 0.60
+      horizon: short
+      rationale_hint: RSI 超买 + 出现看跌反转形态
+drawings:
+  - kind: hline
+    at: "low"
+    label: "近期低点支撑"
+    style: { color: '#16a34a', dash: true }
+  - kind: hline
+    at: "high"
+    label: "近期高点压力"
+    style: { color: '#dc2626', dash: true }
+llm:
+  system_hint: 结合具体形态名称和量能确认度给出反转可靠性判断
+  fields: [narrative, risk, pattern_name]

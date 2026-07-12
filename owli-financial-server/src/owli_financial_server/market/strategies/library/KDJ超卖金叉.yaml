@@ -1,0 +1,31 @@
+name: KDJ超卖金叉
+description: KDJ超卖区金叉 — J值<0后K上穿D的短线反弹
+timeframes: [1d, 60m]
+inputs:
+  j_threshold: 20
+signals:
+  - when: "kdj is not None and kdj['j'] < 20 and kdj['k'] > kdj['d'] and (rsi is None or rsi < 45)"
+    emit:
+      direction: long
+      confidence: 0.6
+      horizon: short
+      rationale_hint: KDJ超卖区金叉，短线反弹信号
+      entry: close
+      stop_loss: "low"
+      take_profit:
+        - "close + 1.5 * (close - low)"
+drawings:
+  - kind: hline
+    at: "low"
+    label: 止损位
+    style:
+      color: "#dc2626"
+      dash: true
+  - kind: hline
+    at: "close"
+    label: 当前价位
+    style:
+      color: "#2563eb"
+llm:
+  system_hint: 结合J值深度和成交量变化判断反弹力度
+  fields: [narrative, risk]
