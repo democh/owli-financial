@@ -249,6 +249,32 @@ class VerifyResultEvent(BaseModel):
     summary: str = ""
 
 
+# ── 分析结果事件（fundamental / macro / research）────────
+#
+# 由 fundamental/macro/research 工具组产出，经 market_events 广播到
+# /ws/market，并按 session 路由到 /ws/chat，供前端个股/宏观/研报面板渲染。
+# data 为 JSON-safe 结构（list[dict] 或 dict），具体 shape 由 section 决定。
+
+class FundamentalResultEvent(BaseModel):
+    type: Literal["fundamental_result"] = "fundamental_result"
+    symbol: str
+    section: str  # financials / financial_indicators / valuation / earnings_forecast / shareholders / dividends / peers
+    data: Any = None
+
+
+class MacroResultEvent(BaseModel):
+    type: Literal["macro_result"] = "macro_result"
+    section: str  # indicator / industry / sector_flow / overview / calendar
+    data: Any = None
+
+
+class ResearchResultEvent(BaseModel):
+    type: Literal["research_result"] = "research_result"
+    symbol: str
+    section: str  # reports / consensus / announcements / news / dragon_tiger
+    data: Any = None
+
+
 # ── Session 事件 ─────────────────────────────────────
 
 class SessionCreatedEvent(BaseModel):
@@ -415,6 +441,9 @@ ServerEvent = Union[
     FileEditedEvent,
     FileChangeEvent,
     VerifyResultEvent,
+    FundamentalResultEvent,
+    MacroResultEvent,
+    ResearchResultEvent,
     SessionCreatedEvent,
     SessionSwitchedEvent,
     SessionListEvent,
@@ -432,6 +461,7 @@ ALL_EVENT_MODELS: list[type[BaseModel]] = [
     SkillListEvent, SkillUpdatedEvent, MemoryListResultEvent,
     ConversationHistoryEvent, ConfirmationRequestEvent,
     FileOpenedEvent, FileWrittenEvent, FileEditedEvent, FileChangeEvent, VerifyResultEvent,
+    FundamentalResultEvent, MacroResultEvent, ResearchResultEvent,
     SessionCreatedEvent, SessionSwitchedEvent, SessionListEvent,
     TurnCompleteEvent,
 ]

@@ -16,13 +16,27 @@ import type {
 
 // ── 纯函数：对单个事件应用 agent 状态变更 ──
 
+// 分析工具组→面板映射：Agent 调用相应工具时自动激活对应面板。
+const FUNDAMENTAL_TOOLS = new Set([
+  'get_financials', 'get_financial_indicators', 'get_valuation',
+  'get_earnings_forecast', 'get_shareholders', 'get_dividends', 'compare_peers',
+])
+const MACRO_TOOLS = new Set([
+  'get_macro_indicator', 'get_industry_data', 'get_sector_flow',
+  'get_market_overview', 'get_economic_calendar',
+])
+const RESEARCH_TOOLS = new Set([
+  'get_research_reports', 'get_analyst_consensus', 'get_announcements',
+  'get_company_news', 'get_dragon_tiger',
+])
+
 /**
  * 对纯数据状态应用单个事件，返回需要更新的字段。
  * 这是一个纯函数，不调用 set()，便于批量处理和会话回放。
  * 与 chatStore 的 applyEvent 对齐，确保实时与回放使用完全相同的逻辑。
  */
 function applyAgentEvent(
-  state: Pick<AgentState, 'planSteps' | 'marketActive' | 'totalTokens' | 'tokenWarning' | 'model' | 'workspace' | 'tools' | 'skills'>,
+  state: Pick<AgentState, 'planSteps' | 'marketActive' | 'fundamentalActive' | 'macroActive' | 'researchActive' | 'totalTokens' | 'tokenWarning' | 'model' | 'workspace' | 'tools' | 'skills'>,
   ev: ServerEvent,
 ): Partial<AgentState> {
   switch (ev.type) {
@@ -71,13 +85,17 @@ function applyAgentEvent(
     case 'analysis_result':
       return { marketActive: true }
     case 'tool_call': {
-      // Agent 调用行情工具时激活行情面板
+      // Agent 调用行情工具时激活行情面板；调用分析工具时激活对应分析面板
       const toolName = (ev as { name?: string }).name || ''
+      if (FUNDAMENTAL_TOOLS.has(toolName)) return { fundamentalActive: true }
+      if (MACRO_TOOLS.has(toolName)) return { macroActive: true }
+      if (RESEARCH_TOOLS.has(toolName)) return { researchActive: true }
       if (toolName.startsWith('get_kline') || toolName.startsWith('draw_') ||
           toolName.startsWith('add_annotation') || toolName.startsWith('emit_signal') ||
           toolName.startsWith('run_strategy') || toolName.startsWith('fetch_history') ||
           toolName.startsWith('detect_') || toolName.startsWith('get_indicators') ||
-          toolName.startsWith('list_symbols') || toolName.startsWith('apply_playbook')) {
+          toolName.startsWith('list_symbols') || toolName.startsWith('apply_playbook') ||
+          toolName.startsWith('analyze_symbol')) {
         return { marketActive: true }
       }
       return {}
@@ -137,6 +155,9 @@ interface AgentState {
   tokenWarning: { usage_pct: number; message: string } | null
   memoryResult: string | null
   marketActive: boolean
+  fundamentalActive: boolean
+  macroActive: boolean
+  researchActive: boolean
   activeMarketKey: string | null
   planSteps: PlanState | null
   // 会话
@@ -156,6 +177,9 @@ export const useAgentStore = create<AgentState>((set, get) => ({
   tokenWarning: null,
   memoryResult: null,
   marketActive: false,
+  fundamentalActive: false,
+  macroActive: false,
+  researchActive: false,
   activeMarketKey: null,
   planSteps: null,
   // 会话
@@ -193,6 +217,9 @@ export const useAgentStore = create<AgentState>((set, get) => ({
           totalTokens: ev.metadata?.total_tokens ?? 0,
           planSteps,
           marketActive: false,
+          fundamentalActive: false,
+          macroActive: false,
+          researchActive: false,
           tokenWarning: null,
         })
         return
@@ -218,6 +245,9 @@ export const useAgentStore = create<AgentState>((set, get) => ({
       tokenWarning: null,
       memoryResult: null,
       marketActive: false,
+      fundamentalActive: false,
+      macroActive: false,
+      researchActive: false,
       activeMarketKey: null,
       planSteps: null,
       activeSessionId: null,

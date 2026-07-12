@@ -52,6 +52,7 @@ from .routers import (
     create_general_router,
     create_files_router,
     create_market_router,
+    create_analysis_router,
     create_skills_router,
     create_ws_router,
 )
@@ -161,6 +162,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     app.include_router(create_general_router(cfg, workspace))
     app.include_router(create_files_router(workspace))
     app.include_router(create_market_router(workspace))
+    app.include_router(create_analysis_router(workspace))
     app.include_router(create_skills_router(shared_skills))
     app.include_router(create_ws_router(cfg, workspace, shared_skills))
 

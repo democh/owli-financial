@@ -2,7 +2,7 @@
 
 - 内存 LRU：``{symbol}:{period}:{adjust}`` → ``list[Bar]``，默认 32 键。
 - 磁盘 csv：``{workspace}/databases/market_cache/{provider}/{symbol}_{period}_{adjust}.csv``。
-- TTL：分钟线 60s，日线以上 6h，可通过 ``.env`` (MARKET_CACHE_TTL_MIN / MARKET_CACHE_TTL_DAY) 覆盖。
+- TTL：统一 10 分钟（600s），可通过 ``.env`` (MARKET_CACHE_TTL_MIN / MARKET_CACHE_TTL_DAY) 覆盖。
 - 命中规则：请求区间被缓存覆盖 → 直接切片；仅缺尾部 → 拉 ``[cache_last_ts+1, end]`` 增量合并。
 """
 from __future__ import annotations
@@ -28,8 +28,8 @@ except Exception:  # pragma: no cover
 
 
 DEFAULT_MAX_ENTRIES = 32
-DEFAULT_TTL_MIN = int(os.getenv("MARKET_CACHE_TTL_MIN", "60"))          # 秒
-DEFAULT_TTL_DAY = int(os.getenv("MARKET_CACHE_TTL_DAY", str(6 * 3600)))  # 秒
+DEFAULT_TTL_MIN = int(os.getenv("MARKET_CACHE_TTL_MIN", "600"))   # 秒，默认 10 分钟
+DEFAULT_TTL_DAY = int(os.getenv("MARKET_CACHE_TTL_DAY", "600"))   # 秒，默认 10 分钟
 
 
 class MarketCache:

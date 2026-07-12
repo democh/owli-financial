@@ -12,7 +12,7 @@
 
 架构要点：
 - ALWAYS_ON_TOOLS：核心常驻工具，每轮始终可用
-- TOOL_GROUPS：2 个领域组（memory/quant），按意图命中动态激活
+- TOOL_GROUPS：5 个领域组（memory/quant/fundamental/macro/research），按意图命中动态激活
 - 累积策略：会话中已激活的组保持可用，上下文压缩时重置
 """
 from __future__ import annotations
@@ -71,6 +71,7 @@ TOOL_GROUPS: dict[str, dict] = {
         "tools": {
             "get_kline",
             "get_indicators",
+            "analyze_symbol",
             "detect_levels",
             "fetch_history",
             "list_symbols",
@@ -83,7 +84,7 @@ TOOL_GROUPS: dict[str, dict] = {
             "clear_analysis",
         },
         "guide": "system/quant.md",
-        "desc": "行情量化分析：拉取 K 线与技术指标、执行策略/playbook、绘制划线、产出交易研判信号",
+        "desc": "行情量化分析：一站式 analyze_symbol 编排、拉取 K 线与技术指标、执行策略/playbook、绘制划线、产出交易研判信号",
         "keywords": [
             "行情", "股票", "k线", "kline", "划线", "趋势线",
             "技术分析", "指标", "macd", "均线", "支撑", "压力",
@@ -92,6 +93,62 @@ TOOL_GROUPS: dict[str, dict] = {
             "playbook", "smc", "供需区", "斐波那契", "形态",
             "形态标注", "标注形态", "吞没", "锤子线", "十字星",
             "三白兵", "乌云盖顶", "早晨之星", "黄昏之星",
+            "缠论", "中枢", "买点", "背驰", "笔", "分型",
+        ],
+    },
+    "fundamental": {
+        "tools": {
+            "get_financials",
+            "get_financial_indicators",
+            "get_valuation",
+            "get_earnings_forecast",
+            "get_shareholders",
+            "get_dividends",
+            "compare_peers",
+        },
+        "guide": "system/fundamental.md",
+        "desc": "基本面分析：财报与财务指标、估值、盈利预测、股东结构、分红、同业对比",
+        "keywords": [
+            "基本面", "财报", "财务", "营收", "净利润", "毛利率",
+            "roe", "估值", "市盈率", "pe", "市净率", "pb", "peg",
+            "市值", "股息", "分红", "送转", "股东", "持仓", "十大股东",
+            "盈利预测", "业绩", "成长性", "基本面分析",
+            "同业", "可比公司", "比较", "基本面基本",
+        ],
+    },
+    "macro": {
+        "tools": {
+            "get_macro_indicator",
+            "get_industry_data",
+            "get_sector_flow",
+            "get_market_overview",
+            "get_economic_calendar",
+        },
+        "guide": "system/macro.md",
+        "desc": "宏观分析：宏观经济指标(CPI/PPI/PMI/M2/GDP/LPR)、行业板块、资金流向、市场总览、经济日历",
+        "keywords": [
+            "宏观", "cpi", "ppi", "pmi", "m2", "gdp", "lpr", "利率",
+            "货币", "经济数据", "经济周期", "宏观分析",
+            "行业板块", "板块", "行业", "资金流", "北向资金",
+            "主力资金", "市场情绪", "市场总览", "涨跌家数",
+            "经济日历", "板块轮动", "热点", "资金流向",
+        ],
+    },
+    "research": {
+        "tools": {
+            "get_research_reports",
+            "get_analyst_consensus",
+            "get_announcements",
+            "get_company_news",
+            "get_dragon_tiger",
+        },
+        "guide": "system/research.md",
+        "desc": "研报与资讯：机构研报、分析师一致预期、公司公告、个股新闻、龙虎榜",
+        "keywords": [
+            "研报", "研究报告", "机构评级", "评级", "目标价",
+            "分析师", "一致预期", "卖方", "公告", "披露",
+            "新闻", "资讯", "舆情", "催化剂", "龙虎榜",
+            "游资", "席位", "机构席位", "上榜", "研报分析",
         ],
     },
 }

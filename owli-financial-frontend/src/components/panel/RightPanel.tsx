@@ -5,11 +5,18 @@
  * 仅保留行情分析面板。
  */
 import { useRef, useEffect, useCallback, useState, lazy, Suspense, type ReactNode } from 'react'
-import { X, GripVertical, Maximize2, Minimize2, TrendingUp } from 'lucide-react'
+import { X, GripVertical, Maximize2, Minimize2, TrendingUp, FileBarChart, Globe, FileText } from 'lucide-react'
 import { useUIStore } from '@/stores/uiStore'
 import { useAgentStore } from '@/stores/agentStore'
 
 const MarketViewPanel = lazy(() => import('@/components/panel/MarketViewPanel').then(m => ({ default: m.MarketViewPanel })))
+const FundamentalPanel = lazy(() => import('@/components/panel/AnalysisPanel').then(m => ({ default: m.FundamentalPanel })))
+const MacroPanel = lazy(() => import('@/components/panel/AnalysisPanel').then(m => ({ default: m.MacroPanel })))
+const ResearchPanel = lazy(() => import('@/components/panel/AnalysisPanel').then(m => ({ default: m.ResearchPanel })))
+
+function lazyView(node: ReactNode): ReactNode {
+  return <Suspense fallback={<div className="panel-loading">加载中...</div>}>{node}</Suspense>
+}
 
 export interface RightPanelViewDef {
   id: string
@@ -23,11 +30,25 @@ const PANEL_VIEWS: RightPanelViewDef[] = [
     id: 'market',
     label: '行情',
     icon: <TrendingUp size={14} />,
-    render: () => (
-      <Suspense fallback={<div className="panel-loading">加载中...</div>}>
-        <MarketViewPanel />
-      </Suspense>
-    ),
+    render: () => lazyView(<MarketViewPanel />),
+  },
+  {
+    id: 'fundamental',
+    label: '基本面',
+    icon: <FileBarChart size={14} />,
+    render: () => lazyView(<FundamentalPanel />),
+  },
+  {
+    id: 'macro',
+    label: '宏观',
+    icon: <Globe size={14} />,
+    render: () => lazyView(<MacroPanel />),
+  },
+  {
+    id: 'research',
+    label: '研报',
+    icon: <FileText size={14} />,
+    render: () => lazyView(<ResearchPanel />),
   },
 ]
 
@@ -40,12 +61,18 @@ export function RightPanel() {
   const chatAreaHidden = useUIStore((s) => s.chatAreaHidden)
   const toggleChatArea = useUIStore((s) => s.toggleChatArea)
   const marketActive = useAgentStore((s) => s.marketActive)
+  const fundamentalActive = useAgentStore((s) => s.fundamentalActive)
+  const macroActive = useAgentStore((s) => s.macroActive)
+  const researchActive = useAgentStore((s) => s.researchActive)
 
   const activeSessionId = useAgentStore((s) => s.activeSessionId)
 
   const [panelWidth, setPanelWidth] = useState(() => Math.round(window.innerWidth * 0.7))
   const dragRef = useRef<{ startX: number; startWidth: number } | null>(null)
   const prevMarketActive = useRef(false)
+  const prevFundamentalActive = useRef(false)
+  const prevMacroActive = useRef(false)
+  const prevResearchActive = useRef(false)
 
   // 会话切换时重置视图类型
   useEffect(() => {
@@ -59,6 +86,20 @@ export function RightPanel() {
     if (marketActive && !prevMarketActive.current) openRightPanel('market')
     prevMarketActive.current = marketActive
   }, [marketActive, openRightPanel])
+
+  // 分析面板激活时自动打开对应视图
+  useEffect(() => {
+    if (fundamentalActive && !prevFundamentalActive.current) openRightPanel('fundamental')
+    prevFundamentalActive.current = fundamentalActive
+  }, [fundamentalActive, openRightPanel])
+  useEffect(() => {
+    if (macroActive && !prevMacroActive.current) openRightPanel('macro')
+    prevMacroActive.current = macroActive
+  }, [macroActive, openRightPanel])
+  useEffect(() => {
+    if (researchActive && !prevResearchActive.current) openRightPanel('research')
+    prevResearchActive.current = researchActive
+  }, [researchActive, openRightPanel])
 
   const handleDragStart = useCallback((e: React.MouseEvent) => {
     e.preventDefault()

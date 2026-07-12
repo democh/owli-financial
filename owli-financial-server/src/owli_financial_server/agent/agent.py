@@ -71,9 +71,16 @@ class Agent:
         register_builtin(self.registry, workspace=self.workspace, config=config)
         register_plan_tool(self.registry, on_event=self._emit)
         self.registry.register(ShareFileTool(self.workspace, self._emit))
-        register_web_tools(self.registry)
+        register_web_tools(self.registry, workspace=self.workspace)
         set_stop_check(lambda: self._stop_requested)
         register_market_tools(self.registry, on_event=self._emit, workspace=self.workspace)
+        # 基本面 / 宏观 / 研报分析工具组（akshare 结构化数据源）
+        from ..fundamental import register_fundamental_tools
+        from ..macro import register_macro_tools
+        from ..research import register_research_tools
+        register_fundamental_tools(self.registry, on_event=self._emit, workspace=self.workspace)
+        register_macro_tools(self.registry, on_event=self._emit, workspace=self.workspace)
+        register_research_tools(self.registry, on_event=self._emit, workspace=self.workspace)
 
         self.memory = MemoryStore(os.path.join(self.workspace, "memories"))
         register_memory_tools(self.registry, self.memory)

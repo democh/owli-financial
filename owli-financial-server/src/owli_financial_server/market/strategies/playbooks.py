@@ -18,6 +18,7 @@ PLAYBOOKS = {
     "trend": "趋势：MA20/MA60 均线通道 + 最近 swing 连线",
     "fib": "斐波那契：近段最近波段回撤 0.236/0.382/0.5/0.618/0.786",
     "patterns": "形态：标注近期 K 线形态（吞没/锤子/十字星等）",
+    "chanlun": "缠论：绘制中枢区间 + 一/二/三买点标记 + 近期笔段连线",
 }
 
 # 多根 K 线形态集合（zone 高亮），其余为单根形态（marker 点标记）
@@ -282,12 +283,72 @@ def _patterns_drawings(
     return out
 
 
+def _chanlun_drawings(ctx, gid: str) -> list[dict[str, Any]]:
+    """缠论：中枢区间（rect）+ 一/二/三买点（annotation）+ 近期笔（连线）。"""
+    out: list[dict[str, Any]] = []
+    chan = ctx.indicators.get("chanlun") or {}
+    # 中枢区间（取最近 2 个）
+    for c in (chan.get("centers") or [])[-2:]:
+        try:
+            active = c.get("status") != "broken"
+            color = "#0891b2" if active else "#94a3b8"
+            out.append({
+                "id": _mk_id("center"),
+                "kind": "rect",
+                "points": [
+                    {"ts": int(c["start_ts"]), "price": float(c["top"])},
+                    {"ts": int(c.get("break_ts") or c["end_ts"]), "price": float(c["bottom"])},
+                ],
+                "label": "中枢" + ("" if active else "(已破)"),
+                "style": {"color": color, "fill": f"{color}22", "dash": not active},
+                "groupId": gid,
+            })
+        except (KeyError, TypeError, ValueError):
+            continue
+    # 买点标记
+    _bp_label = {"first": "一买", "second": "二买", "third": "三买"}
+    for bp in (chan.get("buy_points") or []):
+        try:
+            name = _bp_label.get(bp.get("type", ""), "买点")
+            out.append({
+                "id": _mk_id("chanbp"),
+                "kind": "annotation",
+                "points": [{"ts": int(bp["ts"]), "price": float(bp["price"])}],
+                "label": name,
+                "marker": "buy",
+                "style": {"color": "#16a34a"},
+                "groupId": gid,
+            })
+        except (KeyError, TypeError, ValueError):
+            continue
+    # 近期笔连线（最近 6 笔）
+    for p in (chan.get("pens") or [])[-6:]:
+        try:
+            up = p.get("direction") == "up"
+            p0_price = float(p["low"] if up else p["high"])
+            p1_price = float(p["high"] if up else p["low"])
+            out.append({
+                "id": _mk_id("pen"),
+                "kind": "segment",
+                "points": [
+                    {"ts": int(p["start_ts"]), "price": p0_price},
+                    {"ts": int(p["end_ts"]), "price": p1_price},
+                ],
+                "style": {"color": "#f59e0b" if up else "#6366f1", "width": 1},
+                "groupId": gid,
+            })
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
 _HANDLERS = {
     "smc": _smc_drawings,
     "levels": _levels_drawings,
     "trend": _trend_drawings,
     "fib": _fib_drawings,
     "patterns": _patterns_drawings,
+    "chanlun": _chanlun_drawings,
 }
 
 

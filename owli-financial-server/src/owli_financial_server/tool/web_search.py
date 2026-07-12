@@ -8,12 +8,17 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import os
 import re
+import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from html.parser import HTMLParser
+from pathlib import Path
+from threading import Lock
 from typing import Any, Callable
 from urllib.parse import quote, urlparse
 
@@ -25,6 +30,115 @@ from .base import Tool
 from .registry import ToolRegistry
 
 logger = logging.getLogger(__name__)
+
+
+# ── 持久化磁盘缓存（SQLite）：减少相同参数的外部请求频率 ──────────────
+#
+# 覆盖两个外部调用点：百度跳转解析（resolve）、页面正文提取（page）。
+# 与 akshare 缓存同构：{workspace}/databases/web_cache.db，按命名空间分 TTL。
+# 仅缓存「成功」结果（正文非空 / 解析出真实 URL），失败不缓存以允许重试。
+# 注：百度搜索（_search_baidu）不缓存，以保证结果时效性。
+
+_WEB_CACHE_TTL = {
+    # 跳转链接解析：默认 10 分钟
+    "resolve": int(os.getenv("WEB_RESOLVE_CACHE_TTL", "600")),
+    # 页面正文：默认 10 分钟
+    "page": int(os.getenv("WEB_PAGE_CACHE_TTL", "600")),
+}
+
+
+def _web_cache_enabled() -> bool:
+    v = os.getenv("WEB_CACHE_ENABLED")
+    if v is None:
+        return True
+    return v.strip().lower() in {"1", "true", "yes", "on"}
+
+
+class _WebCache:
+    """极简 SQLite KV 缓存：ns+key -> (payload_json, created_ts)。线程安全。"""
+
+    def __init__(self, workspace_root: Path | str) -> None:
+        d = Path(workspace_root) / "databases"
+        d.mkdir(parents=True, exist_ok=True)
+        self._path = d / "web_cache.db"
+        self._lock = Lock()
+        self._init_db()
+
+    def _init_db(self) -> None:
+        try:
+            with sqlite3.connect(str(self._path)) as conn:
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS web_cache ("
+                    "k TEXT PRIMARY KEY, payload TEXT, created REAL)"
+                )
+                conn.commit()
+        except Exception as e:  # pragma: no cover
+            logger.warning(f"web 缓存初始化失败: {e}")
+
+    @staticmethod
+    def _key(ns: str, raw: str) -> str:
+        return ns + ":" + hashlib.md5(raw.encode("utf-8")).hexdigest()
+
+    def get(self, ns: str, raw: str, ttl: int) -> Any | None:
+        try:
+            key = self._key(ns, raw)
+            with self._lock, sqlite3.connect(str(self._path)) as conn:
+                row = conn.execute(
+                    "SELECT payload, created FROM web_cache WHERE k=?", (key,)
+                ).fetchone()
+            if not row:
+                return None
+            payload, created = row
+            if time.time() - float(created) > ttl:
+                return None
+            return json.loads(payload)
+        except Exception:
+            return None
+
+    def put(self, ns: str, raw: str, value: Any) -> None:
+        try:
+            payload = json.dumps(value, ensure_ascii=False)
+        except Exception:
+            return
+        try:
+            key = self._key(ns, raw)
+            with self._lock, sqlite3.connect(str(self._path)) as conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO web_cache(k, payload, created) VALUES (?,?,?)",
+                    (key, payload, time.time()),
+                )
+                conn.commit()
+        except Exception as e:  # pragma: no cover
+            logger.warning(f"web 缓存写入失败: {e}")
+
+
+_WEB_CACHE: _WebCache | None = None
+_WEB_CACHE_LOCK = Lock()
+
+
+def init_web_cache(workspace_root: Path | str) -> _WebCache:
+    """初始化 web 结果磁盘缓存（server 启动 / 工具注册时调用）。"""
+    global _WEB_CACHE
+    with _WEB_CACHE_LOCK:
+        _WEB_CACHE = _WebCache(workspace_root)
+    return _WEB_CACHE
+
+
+def _cache_get(ns: str, raw: str) -> Any | None:
+    if not _web_cache_enabled():
+        return None
+    c = _WEB_CACHE
+    if c is None:
+        return None
+    return c.get(ns, raw, _WEB_CACHE_TTL.get(ns, 600))
+
+
+def _cache_put(ns: str, raw: str, value: Any) -> None:
+    if not _web_cache_enabled():
+        return
+    c = _WEB_CACHE
+    if c is not None:
+        c.put(ns, raw, value)
 
 
 # ── 停止信号（由 Agent 注入）──────────────────────────────────────
@@ -168,11 +282,15 @@ def _resolve_baidu_redirects(urls: list[str]) -> list[str]:
 
     resolved = list(urls)
 
-    # 找出需要解析的索引
-    to_resolve = [
-        (i, url) for i, url in enumerate(urls)
-        if "baidu.com/link" in url or "baidu.com/s?" in url
-    ]
+    # 找出需要解析的索引；先查缓存命中的部分，剩余的才发起网络解析
+    to_resolve: list[tuple[int, str]] = []
+    for i, url in enumerate(urls):
+        if "baidu.com/link" in url or "baidu.com/s?" in url:
+            cached = _cache_get("resolve", url)
+            if isinstance(cached, str) and cached and "baidu.com/link" not in cached:
+                resolved[i] = cached
+            else:
+                to_resolve.append((i, url))
     if not to_resolve:
         return resolved
 
@@ -211,6 +329,9 @@ def _resolve_baidu_redirects(urls: list[str]) -> list[str]:
             try:
                 idx, final_url = future.result(timeout=15)
                 resolved[idx] = final_url
+                # 仅缓存已解析出的真实 URL（仍是跳转链接则不缓存）
+                if "baidu.com/link" not in final_url:
+                    _cache_put("resolve", urls[idx], final_url)
                 logger.info(f"URL 解析: {urls[idx][:60]}... → {final_url[:60]}...")
             except _StoppedError:
                 break
@@ -268,7 +389,7 @@ def _baidu_page_action(page):
 
 
 def _search_baidu(query: str, count: int) -> list[dict]:
-    """执行百度搜索，返回结果列表。"""
+    """执行百度搜索，返回结果列表。搜索不缓存以保证时效性。"""
     _check_stopped()
     search_url = _build_baidu_search_url(query)
 
@@ -620,7 +741,7 @@ def _is_heavy_site(url: str) -> bool:
 
 
 def _extract_page_content(url: str) -> dict:
-    """智能正文提取：httpx 优先，失败自动降级浏览器。"""
+    """智能正文提取：httpx 优先，失败自动降级浏览器。命中缓存时跳过抓取。"""
     _check_stopped()
 
     # 过滤搜索引擎中间页（不值得提取正文）
@@ -628,18 +749,28 @@ def _extract_page_content(url: str) -> dict:
         logger.debug(f"跳过搜索引擎中间页: {url[:80]}")
         return {"url": url, "content": "", "error": "搜索引擎中间页，跳过"}
 
+    # 缓存命中：相同 URL 的正文直接返回（web_search fetch 与 fetch_page 共享去重）
+    cached = _cache_get("page", url)
+    if isinstance(cached, dict) and cached.get("content"):
+        logger.info(f"页面正文命中缓存: {url[:60]}")
+        return cached
+
     # 根据站点类型选择浏览器超时
     browser_timeout = _BROWSER_TIMEOUT_HEAVY if _is_heavy_site(url) else _BROWSER_TIMEOUT
 
     # 已知需要 JS 渲染的域名直接走浏览器
     if _needs_browser(url):
-        return _extract_with_browser(url, timeout=browser_timeout)
+        result = _extract_with_browser(url, timeout=browser_timeout)
+        if result.get("content"):
+            _cache_put("page", url, result)
+        return result
 
     # httpx 优先（快 10-20x）
     try:
         result = _extract_with_httpx(url)
         if result.get("content"):
             logger.info(f"httpx 提取成功: {url[:60]}")
+            _cache_put("page", url, result)
             return result
         # 正文为空但非错误（如非 HTML 页面），直接返回不降级
         if result.get("error") and "非 HTML" in result["error"]:
@@ -652,7 +783,10 @@ def _extract_page_content(url: str) -> dict:
 
     # 降级浏览器
     logger.info(f"降级浏览器 (timeout={browser_timeout // 1000}s): {url[:60]}")
-    return _extract_with_browser(url, timeout=browser_timeout)
+    result = _extract_with_browser(url, timeout=browser_timeout)
+    if result.get("content"):
+        _cache_put("page", url, result)
+    return result
 
 
 def _fetch_pages(urls: list[str], max_workers: int = 4) -> list[dict]:
@@ -834,7 +968,15 @@ class FetchPageTool(Tool):
 
 # ── 注册入口 ──────────────────────────────────────────────────────
 
-def register_web_tools(registry: ToolRegistry) -> None:
-    """注册 web_search 和 fetch_page 工具。"""
+def register_web_tools(registry: ToolRegistry, workspace: str | None = None) -> None:
+    """注册 web_search 和 fetch_page 工具。
+
+    传入 ``workspace`` 时初始化磁盘结果缓存（搜索/解析/正文），避免相同参数重复联网。
+    """
+    if workspace is not None:
+        try:
+            init_web_cache(workspace)
+        except Exception as e:
+            logger.warning(f"web 结果缓存初始化失败: {e}")
     registry.register(WebSearchTool())
     registry.register(FetchPageTool())

@@ -11,13 +11,14 @@
    - 仅当用户直接提供 6 位纯数字代码时，可跳过此步骤。
 
 1. **感知数据**：`get_kline` 确认标的有数据、了解走势（自动从 provider 拉取）。
+1.5. **一站式速览（推荐）**：`analyze_symbol` 单次聚合 K线摘要 + 核心指标 + 关键位 + 形态 + SMC结构 + 缠论 + 多周期共振 + `confluence`（多空因子汇总），用于在正式划线/研判前快速建立全局认知。
 2. **清空旧图**：开始划线前先 `clear_analysis(symbol, period)`，或指定 `groupId` 清空特定分组。
-3. **指标共振**：`get_indicators` 获取 MA/EMA/MACD/RSI/BOLL/ATR/KDJ/CCI/OBV + patterns（K线形态）+ structure（SMC BOS/CHoCH/OB/FVG）+ mtf（多周期）+ `interpret`。
+3. **指标共振**：`get_indicators` 获取 MA/EMA/MACD/RSI/BOLL/ATR/KDJ/CCI/OBV + patterns（K线形态）+ structure（SMC BOS/CHoCH/OB/FVG）+ chanlun（缠论笔/中枢/买点/背驰）+ mtf（多周期）+ `interpret`。
 4. **支撑阻力**：`detect_levels` 获取 support/resistance zones（带 strength/touches/distancePct）+ structure 结构位。
 5. **策略执行**（可选）：`run_strategy` 执行 DSL 策略，自动产出 facts + drawings + signal。
-6. **Playbook**（可选）：`apply_drawing_playbook` 一键批量划线（smc/levels/trend/fib）。
+6. **Playbook**（可选）：`apply_drawing_playbook` 一键批量划线（smc/levels/trend/fib/patterns/chanlun）。
 7. **手动划线**：基于证据用 `draw_line` 绘制，关键点用 `add_annotation` 标记。
-8. **研判信号**：用 `emit_signal` 给出方向/置信度/入场/止损/目标。
+8. **研判信号**：用 `emit_signal` 给出方向/置信度/入场/止损/目标（可用 `fundamentalNote` 补充基本面/消息面）。
 
 ## 专业分析框架（rationale 建议覆盖）
 
@@ -34,6 +35,19 @@
 - **当用户提供股票名称时必须调用此工具**，从返回结果获取正确的 `symbol` 裸代码。
 - keyword 可为代码片段（如 "6001"）或名称关键词（如 "北方稀土"、"茅台"）。
 - 返回结果每项含 `{symbol, market, name, type, provider}`。
+
+## analyze_symbol（一站式编排，推荐首选）
+- `analyze_symbol(symbol, period="1d", adjust="qfq")` — read-only，不划线、不落库。
+- 单次调用聚合并**精炼**以下上下文，避免多次往返：
+  - `price`：最新 K 线 OHLCV
+  - `indicators`：ma20/ma60/rsi/macd/boll/kdj/atr
+  - `levels`：top3 支撑/压力 zones
+  - `patterns`：强度≥2 的近期形态（最多 6 条）
+  - `structure`：近 2 条 BOS/CHoCH/OB/FVG
+  - `chanlun`：近 2 个中枢 + 买点 + 背驰
+  - `mtf`：多周期趋势
+  - `confluence`：`{bull_factors, bear_factors}` 多空因子启发式汇总（供参考，非投资建议）
+- 建议在正式划线/研判前先调用它建立全局认知，再针对性调用 `detect_levels` / `apply_drawing_playbook` / `emit_signal`。
 
 ## fetch_history
 - `fetch_history(symbol, period="1d", start="", end="", adjust="qfq", provider="", force=false)`
@@ -137,8 +151,9 @@ llm:                    # LLM 提示片段
 
 ## apply_drawing_playbook
 - `apply_drawing_playbook(symbol, playbook, period="1d", adjust="qfq")`
-- 可用 playbook：`smc`（SMC 供需/BOS/FVG）、`levels`（支撑压力位）、`trend`（均线+趋势线）、`fib`（斐波那契回撤）。
+- 可用 playbook：`smc`（SMC 供需/BOS/FVG）、`levels`（支撑压力位）、`trend`（均线+趋势线）、`fib`（斐波那契回撤）、`patterns`（K 线形态标注）、`chanlun`（缠论中枢区间 + 一/二/三买点标记 + 近期笔段连线）。
 - 一键批量划线，按 groupId 分组。
+- **chanlun**：中枢以 `rect` 区间高亮（活跃青色/已破灰色虚线），一/二/三买点以 `annotation` 买点标记，近 6 笔以 `segment` 连线（上行橙色、下行靛蓝）。
 
 ## draw_line
 - `draw_line(symbol, kind, points, period="1d", style, label, groupId)`
@@ -170,9 +185,11 @@ llm:                    # LLM 提示片段
 - 标记买卖点/文字：`add_annotation(symbol, ts, price, text, marker="buy|sell|note", groupId)`。
 
 ## emit_signal
-- `emit_signal(symbol, direction, confidence, rationale, horizon="intraday", keyLevels=[...], entry, stopLoss, takeProfit=[...], groupId)`
+- `emit_signal(symbol, direction, confidence, rationale, horizon="intraday", keyLevels=[...], entry, stopLoss, takeProfit=[...], fundamentalNote="", groupId)`
 - direction：long/short/neutral/watch；confidence：0~1。
 - 提供 entry/stopLoss/takeProfit 时系统自动算 R:R 并在图上绘制交易计划。
+- `fundamentalNote`：可选，补充基本面/消息面依据（估值、研报评级、宏观背景），使研判技术面+基本面共振。
+- 系统会**自动**从已计算的多周期指标补充 `mtfResonance` 共振上下文，无需手填。
 - **止损方向须与 direction 一致**：看多(long)止损应低于入场，看空(short)止损应高于入场。
 - rationale 用 Markdown 结构化输出，例如：
 

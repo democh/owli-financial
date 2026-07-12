@@ -25,6 +25,8 @@ dependencies = [
     "pandas>=2.0.0",
     "baostock>=0.8.9",
     "TA-Lib>=0.4.28",
+    # 基本面/宏观/研报结构化数据源
+    "akshare>=1.14",
 ]
 
 [project.optional-dependencies]

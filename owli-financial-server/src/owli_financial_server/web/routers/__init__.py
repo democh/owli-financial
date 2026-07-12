@@ -10,6 +10,7 @@
 from .general_router import create_general_router
 from .files_router import create_files_router
 from .market_router import create_market_router
+from .analysis_router import create_analysis_router
 from .skills_router import create_skills_router
 from .ws_router import create_ws_router
 
@@ -17,6 +18,7 @@ __all__ = [
     "create_general_router",
     "create_files_router",
     "create_market_router",
+    "create_analysis_router",
     "create_skills_router",
     "create_ws_router",
 ]

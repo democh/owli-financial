@@ -1,8 +1,8 @@
 """Provider router：按周期/标的/偏好路由到具体数据源，附带降级链。
 
-优先级默认（MySQL 优先，本地网络毫秒级）：
+优先级默认（Baostock 优先，本地 SQLite 缓存毫秒级）：
 - 分钟级 (1m/5m/15m/30m/60m)：baostock（mysql 无分钟数据）
-- 日线以上 (1d/1w/1M)：mysql → baostock
+- 日线以上 (1d/1w/1M)：baostock → mysql
 
 如果指定 ``prefer``，会把该 provider 排到最前；provider 抛错时按剩余优先级降级
 并 ``logger.warning``。未安装的 provider 在 ``available_providers`` 中被跳过。
@@ -100,8 +100,8 @@ def _priority_chain(period: str, prefer: str | None) -> list[str]:
         # 分钟线：mysql 无分钟数据，仅 baostock
         chain = ["baostock"]
     else:
-        # 日线以上：mysql 优先（本地 DB 毫秒级），baostock 作为补充
-        chain = ["mysql", "baostock"]
+        # 日线以上：baostock 优先（本地 SQLite 缓存毫秒级），mysql 作为补充
+        chain = ["baostock", "mysql"]
     if prefer and prefer in {"baostock", "mysql"}:
         chain = [prefer] + [n for n in chain if n != prefer]
     return chain
@@ -178,7 +178,7 @@ def list_symbols(
     """
     seen: set[str] = set()
     results: list[SymbolMeta] = []
-    chain = ["mysql", "baostock"]
+    chain = ["baostock", "mysql"]
     if prefer and prefer in chain:
         chain = [prefer] + [n for n in chain if n != prefer]
     for name in chain:

@@ -71,6 +71,10 @@ export type ServerEvent =
   // 行情量化事件
   | MarketBarEvent
   | AnalysisResultEvent
+  // 分析结果事件（基本面/宏观/研报）
+  | FundamentalResultEvent
+  | MacroResultEvent
+  | ResearchResultEvent
 
 // ── 行情量化事件 ──
 export interface MarketBarEvent {
@@ -106,8 +110,37 @@ export interface AnalysisResultEvent {
     horizon: string
     rationale: string
     keyLevels: number[]
+    entry?: number | null
+    stopLoss?: number | null
+    takeProfit?: number[]
+    riskReward?: number | null
+    fundamentalNote?: string | null
+    mtfResonance?: Record<string, unknown> | null
     disclaimer: string
   }
+}
+
+// ── 分析结果事件（基本面/宏观/研报）──
+// 由后端 fundamental/macro/research 工具组产出，data 为 JSON-safe 结构，
+// 具体 shape 由 section 决定；前端个股/宏观/研报面板据此渲染。
+export interface FundamentalResultEvent {
+  type: 'fundamental_result'
+  symbol: string
+  section: string // financials | financial_indicators | valuation | earnings_forecast | shareholders | dividends | peers
+  data?: unknown
+}
+
+export interface MacroResultEvent {
+  type: 'macro_result'
+  section: string // indicator | industry | sector_flow | overview | calendar
+  data?: unknown
+}
+
+export interface ResearchResultEvent {
+  type: 'research_result'
+  symbol: string
+  section: string // reports | consensus | announcements | news | dragon_tiger
+  data?: unknown
 }
 
 // ── 项目事件已移除 ──

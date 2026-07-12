@@ -12,6 +12,7 @@
  */
 import { create } from 'zustand'
 import { useAgentStore } from './agentStore'
+import { useAnalysisStore, type AnalysisGroup } from './analysisStore'
 
 // ── 类型 ──
 
@@ -445,6 +446,17 @@ export const useMarketStore = create<MarketState>((set, get) => ({
       }
       // 同步 agentStore
       useAgentStore.setState({ activeMarketKey: get().activeKey })
+      return
+    }
+    // 基本面 / 宏观 / 研报结果：转发到 analysisStore（Agent 分析即时上屏）
+    if (type === 'fundamental_result' || type === 'macro_result' || type === 'research_result') {
+      const group: AnalysisGroup = type === 'fundamental_result'
+        ? 'fundamental'
+        : type === 'macro_result' ? 'macro' : 'research'
+      const section = (ev.section as string) || ''
+      if (!section) return
+      const symbol = (ev.symbol as string) || null
+      useAnalysisStore.getState().ingestEvent(group, symbol, section, ev.data)
       return
     }
   },

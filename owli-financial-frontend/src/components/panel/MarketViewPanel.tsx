@@ -1090,8 +1090,8 @@ function StrategySelect({ symbol, period }: { symbol: string; period: string }) 
   )
 }
 
-const PLAYBOOKS = ['smc', 'levels', 'trend', 'fib', 'patterns'] as const
-const PLAYBOOK_LABELS: Record<string, string> = { smc: 'SMC', levels: '关键位', trend: '趋势', fib: '斐波', patterns: '形态' }
+const PLAYBOOKS = ['smc', 'levels', 'trend', 'fib', 'patterns', 'chanlun'] as const
+const PLAYBOOK_LABELS: Record<string, string> = { smc: 'SMC', levels: '关键位', trend: '趋势', fib: '斐波', patterns: '形态', chanlun: '缠论' }
 
 function PlaybookButtons({ symbol, period }: { symbol: string; period: string }) {
   const { applyPlaybook } = useMarketStore()

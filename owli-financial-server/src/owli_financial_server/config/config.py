@@ -118,9 +118,14 @@ class Config:
     sqlite_db_dir: str = "workspace/databases"
     db_allow_writes: bool = False
     # 行情量化配置
-    market_default_provider: str = "mysql"
+    market_default_provider: str = "baostock"
     market_cache_ttl_min: int = 60
     market_cache_ttl_day: int = 21600
+    # akshare 结构化数据源（基本面/宏观/研报）配置
+    akshare_enabled: bool = True
+    fundamental_cache_ttl: int = 43200  # 财报/估值/股东（12h）
+    macro_cache_ttl: int = 86400        # 宏观指标（24h）
+    research_cache_ttl: int = 7200       # 研报/公告/新闻（2h）
     # 服务配置
     host: str = "127.0.0.1"
     port: int = 8000
@@ -200,9 +205,14 @@ class Config:
             sqlite_db_dir=os.getenv("SQLITE_DB_DIR", "workspace/databases"),
             db_allow_writes=_bool("DB_ALLOW_WRITES", False),
             # 行情量化
-            market_default_provider=os.getenv("MARKET_DEFAULT_PROVIDER", "mysql"),
-            market_cache_ttl_min=int(os.getenv("MARKET_CACHE_TTL_MIN", "60")),
-            market_cache_ttl_day=int(os.getenv("MARKET_CACHE_TTL_DAY", "21600")),
+            market_default_provider=os.getenv("MARKET_DEFAULT_PROVIDER", "baostock"),
+            market_cache_ttl_min=int(os.getenv("MARKET_CACHE_TTL_MIN", "600")),
+            market_cache_ttl_day=int(os.getenv("MARKET_CACHE_TTL_DAY", "600")),
+            # akshare 结构化数据源（默认统一 10 分钟 = 600s）
+            akshare_enabled=_bool("AKSHARE_ENABLED", True),
+            fundamental_cache_ttl=int(os.getenv("FUNDAMENTAL_CACHE_TTL", "600")),
+            macro_cache_ttl=int(os.getenv("MACRO_CACHE_TTL", "600")),
+            research_cache_ttl=int(os.getenv("RESEARCH_CACHE_TTL", "600")),
             # 服务
             host=os.getenv("HOST", "127.0.0.1"),
             port=int(os.getenv("PORT", "8000")),
@@ -274,6 +284,10 @@ class Config:
                 "market_default_provider": self.market_default_provider,
                 "market_cache_ttl_min": self.market_cache_ttl_min,
                 "market_cache_ttl_day": self.market_cache_ttl_day,
+                "akshare_enabled": self.akshare_enabled,
+                "fundamental_cache_ttl": self.fundamental_cache_ttl,
+                "macro_cache_ttl": self.macro_cache_ttl,
+                "research_cache_ttl": self.research_cache_ttl,
             },
             "service": {
                 "host": self.host,
@@ -353,6 +367,11 @@ class Config:
             "MARKET_DEFAULT_PROVIDER": ("market_default_provider", str),
             "MARKET_CACHE_TTL_MIN": ("market_cache_ttl_min", int),
             "MARKET_CACHE_TTL_DAY": ("market_cache_ttl_day", int),
+            # akshare 结构化数据源
+            "AKSHARE_ENABLED": ("akshare_enabled", _to_bool),
+            "FUNDAMENTAL_CACHE_TTL": ("fundamental_cache_ttl", int),
+            "MACRO_CACHE_TTL": ("macro_cache_ttl", int),
+            "RESEARCH_CACHE_TTL": ("research_cache_ttl", int),
             # 服务
             "HOST": ("host", str),
             "PORT": ("port", int),

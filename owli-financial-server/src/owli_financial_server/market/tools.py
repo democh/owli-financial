@@ -405,8 +405,9 @@ class EmitSignalTool(Tool):
     description = (
         "产出一个交易研判信号（方向/置信度/时间跨度/依据/关键位/入场/止损/目标）。"
         "提供 entry/stopLoss/takeProfit 时系统自动计算风险回报比(R:R)。"
-        "系统会自动附加免责声明。禁止任何收益承诺。"
-        "rationale 建议用 Markdown 结构化输出（小标题/要点/关键位表格）。"
+        "系统会自动附加免责声明，并基于多周期指标自动补充 mtf 共振上下文。"
+        "fundamentalNote 可携带基本面/消息面补充依据（如估值、研报评级、宏观背景）。"
+        "禁止任何收益承诺。rationale 建议用 Markdown 结构化输出（小标题/要点/关键位表格）。"
     )
     parameters = {
         "type": "object",
@@ -417,6 +418,7 @@ class EmitSignalTool(Tool):
             "confidence": {"type": "number", "description": "置信度 0~1"},
             "horizon": {"type": "string", "description": "时间跨度，如 intraday/short/mid"},
             "rationale": {"type": "string", "description": "研判依据（技术面，建议 Markdown 结构化）"},
+            "fundamentalNote": {"type": "string", "description": "基本面/消息面补充依据（估值、研报、宏观等，可选）"},
             "keyLevels": {"type": "array", "description": "关键价位数组", "items": {"type": "number"}},
             "entry": {"type": "number", "description": "建议入场价（可选）"},
             "stopLoss": {"type": "number", "description": "止损价（可选）"},
@@ -431,7 +433,7 @@ class EmitSignalTool(Tool):
         confidence: float = 0.0, horizon: str = "short",
         rationale: str = "", keyLevels: list | None = None,
         entry: Any = None, stopLoss: Any = None, takeProfit: Any = None,
-        groupId: str = "", **kwargs: Any,
+        groupId: str = "", fundamentalNote: str = "", **kwargs: Any,
     ) -> str:
         direction = (direction or "").lower().strip()
         if direction not in _VALID_DIRECTIONS:
@@ -469,10 +471,23 @@ class EmitSignalTool(Tool):
         ts = int(ctx.bars[-1]["ts"]) if (ctx and ctx.bars) else int(time.time() * 1000)
         gid = (groupId or DEFAULT_GROUP_ID).strip() or DEFAULT_GROUP_ID
 
+        # 自动补充多周期共振上下文（从已计算的 mtf 指标提取）
+        mtf_resonance: dict[str, Any] | None = None
+        if ctx and ctx.indicators:
+            mtf = ctx.indicators.get("mtf") or {}
+            if mtf:
+                mtf_resonance = {}
+                for tf, snap in mtf.items():
+                    if isinstance(snap, dict):
+                        mtf_resonance[tf] = snap.get("trend") or snap.get("bias") or snap.get("interpret")
+                mtf_resonance = {k: v for k, v in mtf_resonance.items() if v is not None} or None
+
         signal = {
             "symbol": symbol, "period": period, "ts": ts,
             "direction": direction, "confidence": conf, "horizon": horizon,
             "rationale": rationale, "keyLevels": levels,
+            "fundamentalNote": (fundamentalNote or "").strip() or None,
+            "mtfResonance": mtf_resonance,
             "entry": entry_v, "stopLoss": stop_v, "takeProfit": tps,
             "riskReward": risk_reward,
             "groupId": gid,
@@ -631,14 +646,15 @@ class ApplyPlaybookTool(Tool):
     name = "apply_drawing_playbook"
     description = (
         "一键执行划线剧本（playbook），批量生成一组技术分析划线。"
-        "可用 playbook: smc（SMC 供需/BOS/FVG）、levels（支撑压力位）、trend（均线+趋势线）、fib（斐波那契回撤）。"
+        "可用 playbook：smc（SMC 供需/BOS/FVG）、levels（支撑压力位）、trend（均线+趋势线）、"
+        "fib（斐波那契回撤）、patterns（K 线形态标注）、chanlun（缠论中枢+一/二/三买点+笔段）。"
     )
     parameters = {
         "type": "object",
         "properties": {
             "symbol": {"type": "string", "description": "标的代码"},
             "period": {"type": "string", "description": "周期，默认 1d"},
-            "playbook": {"type": "string", "description": "剧本名: smc / levels / trend / fib"},
+            "playbook": {"type": "string", "description": "剧本名: smc / levels / trend / fib / patterns / chanlun"},
             "adjust": {"type": "string", "description": "复权方式，默认 qfq"},
         },
         "required": ["symbol", "playbook"],
@@ -773,6 +789,128 @@ class AnnotatePatternsTool(Tool):
         }, ensure_ascii=False)
 
 
+def _round(v: Any, n: int = 4) -> float | None:
+    try:
+        return round(float(v), n)
+    except (TypeError, ValueError):
+        return None
+
+
+class AnalyzeSymbolTool(Tool):
+    name = "analyze_symbol"
+    description = (
+        "一站式个股技术分析编排：单次调用聚合 K线摘要 + 核心指标(MA/MACD/RSI/BOLL/KDJ/ATR) + "
+        "关键位 + 形态 patterns + SMC 结构 + 缠论 chanlun + 多周期共振 mtf，返回精炼研判上下文。"
+        "read-only，不划线不落库。适合在正式研判前快速建立全局认知；"
+        "随后可配合 apply_drawing_playbook 落图、emit_signal 产出信号。"
+    )
+    parameters = {
+        "type": "object",
+        "properties": {
+            "symbol": {"type": "string", "description": "标的代码"},
+            "period": {"type": "string", "description": "周期，默认 1d"},
+            "adjust": {"type": "string", "description": "复权：qfq/hfq/none，默认 qfq"},
+        },
+        "required": ["symbol"],
+    }
+
+    def run(self, symbol: str = "", period: str = "1d", adjust: str = "qfq", **kwargs: Any) -> str:
+        ctx = _ensure_context(symbol, period, adjust=adjust)
+        if ctx is None or not ctx.bars:
+            return json.dumps({"success": False, "detail": f"无 {symbol}:{period} 行情数据"}, ensure_ascii=False)
+
+        ind = ctx.indicators or {}
+        last = ctx.bars[-1]
+        ma = ind.get("ma") or {}
+        macd = ind.get("macd") or {}
+        boll = ind.get("boll") or {}
+        kdj = ind.get("kdj") or {}
+        structure = ind.get("structure") or {}
+        chan = ind.get("chanlun") or {}
+        mtf = ind.get("mtf") or {}
+        lvl = ctx.levels or {}
+        patterns = [
+            p for p in (ind.get("patterns") or [])
+            if int(p.get("strength", 1)) >= 2
+        ][-6:]
+
+        close = _round(last.get("close"))
+        ma20 = _round(ma.get(20) if isinstance(ma, dict) else None, 2)
+        ma60 = _round(ma.get(60) if isinstance(ma, dict) else None, 2)
+        rsi = _round(ind.get("rsi"), 2)
+        macd_hist = _round(macd.get("macd") if isinstance(macd, dict) else None, 4)
+
+        # 多空 confluence 汇总（启发式，供 Agent 参考，非投资建议）
+        bull: list[str] = []
+        bear: list[str] = []
+        if close is not None and ma20 is not None:
+            (bull if close >= ma20 else bear).append(f"收盘{'站上' if close >= ma20 else '跌破'}MA20({ma20})")
+        if ma20 is not None and ma60 is not None:
+            (bull if ma20 >= ma60 else bear).append(f"MA20{'在' if ma20 >= ma60 else '低于'}MA60之{'上(多头排列)' if ma20 >= ma60 else '下(空头排列)'}")
+        if macd_hist is not None:
+            (bull if macd_hist >= 0 else bear).append(f"MACD柱{'翻红' if macd_hist >= 0 else '翻绿'}({macd_hist})")
+        if rsi is not None:
+            if rsi >= 70:
+                bear.append(f"RSI超买({rsi})")
+            elif rsi <= 30:
+                bull.append(f"RSI超卖({rsi})")
+        for bp in (chan.get("buy_points") or []):
+            _name = {"first": "缠论一买", "second": "缠论二买", "third": "缠论三买"}.get(bp.get("type", ""), "缠论买点")
+            bull.append(_name)
+        for dv in (chan.get("divergences") or []):
+            (bull if dv.get("type") == "bull" else bear).append("底背驰" if dv.get("type") == "bull" else "顶背驰")
+        for p in patterns:
+            d = p.get("direction")
+            if d == "bullish":
+                bull.append(f"形态:{p.get('name', p.get('code'))}")
+            elif d == "bearish":
+                bear.append(f"形态:{p.get('name', p.get('code'))}")
+
+        payload = {
+            "success": True,
+            "symbol": ctx.symbol,
+            "period": period,
+            "source": ctx.source,
+            "bars_count": len(ctx.bars),
+            "price": {
+                "ts": int(last.get("ts", 0)),
+                "open": _round(last.get("open")),
+                "high": _round(last.get("high")),
+                "low": _round(last.get("low")),
+                "close": close,
+                "volume": last.get("volume"),
+            },
+            "indicators": {
+                "ma20": ma20, "ma60": ma60, "rsi": rsi,
+                "macd": macd if isinstance(macd, dict) else None,
+                "boll": boll if isinstance(boll, dict) else None,
+                "kdj": kdj if isinstance(kdj, dict) else None,
+                "atr": _round(ind.get("atr"), 4),
+            },
+            "levels": {
+                "resistance": (lvl.get("resistanceZones") or [])[:3],
+                "support": (lvl.get("supportZones") or [])[:3],
+            },
+            "patterns": patterns,
+            "structure": {
+                "bos": (structure.get("bos") or [])[-2:],
+                "choch": (structure.get("choch") or [])[-2:],
+                "orderBlocks": (structure.get("orderBlocks") or [])[-2:],
+                "fvg": (structure.get("fvg") or [])[-2:],
+            },
+            "chanlun": {
+                "centers": (chan.get("centers") or [])[-2:],
+                "buy_points": chan.get("buy_points") or [],
+                "divergences": chan.get("divergences") or [],
+            },
+            "mtf": mtf,
+            "interpret": ctx.interpret,
+            "confluence": {"bull_factors": list(dict.fromkeys(bull)), "bear_factors": list(dict.fromkeys(bear))},
+            "disclaimer": _DISCLAIMER,
+        }
+        return json.dumps(payload, ensure_ascii=False, default=str)
+
+
 def register_market_tools(
     registry: ToolRegistry,
     on_event: Callable[[dict[str, Any]], None] | None = None,
@@ -793,6 +931,7 @@ def register_market_tools(
             logger.warning(f"MarketCache 初始化失败: {e}")
     registry.register(GetKlineTool())
     registry.register(GetIndicatorsTool())
+    registry.register(AnalyzeSymbolTool())
     registry.register(DetectLevelsTool())
     registry.register(FetchHistoryTool())
     registry.register(ListSymbolsTool())
