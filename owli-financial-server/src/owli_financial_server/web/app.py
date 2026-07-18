@@ -15,7 +15,6 @@ WebSocket 协议：
     客户端 -> 服务端:
         {"type": "message", "content": "用户输入"}
         {"type": "stop"}
-        {"type": "reset"}
         {"type": "compress"}
         {"type": "info"}
         {"type": "confirm", "request_id": "...", "decision": "approve"|"reject"}
@@ -144,14 +143,12 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     app = FastAPI(title="Owli Financial", version="0.1.0", lifespan=lifespan)
 
-    # CORS：允许前端开发服务器和 Tauri 桌面端访问
+    # CORS：允许前端开发服务器访问
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[
             "http://localhost:5173",
             "http://127.0.0.1:5173",
-            "tauri://localhost",       # Tauri macOS
-            "https://tauri.localhost",  # Tauri Windows
         ],
         allow_credentials=True,
         allow_methods=["*"],
@@ -165,11 +162,5 @@ def create_app(config: Config | None = None) -> FastAPI:
     app.include_router(create_analysis_router(workspace))
     app.include_router(create_skills_router(shared_skills))
     app.include_router(create_ws_router(cfg, workspace, shared_skills))
-
-    # 初始化上下文构建器和验证器
-    from ..agent.context import init_context_builder
-    from ..agent.verifier import init_verifier
-    init_context_builder(workspace)
-    init_verifier(workspace)
 
     return app

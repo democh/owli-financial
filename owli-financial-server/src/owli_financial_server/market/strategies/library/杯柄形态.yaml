@@ -1,0 +1,47 @@
+name: 杯柄形态
+description: 欧奈尔 Cup & Handle：U 型杯 + 小幅下倾柄部 + 放量突破柄沿
+timeframes: [1d]
+inputs:
+  min_confidence: 0.7
+signals:
+  - when: "cuphandle.get('phase') == 'breakout'"
+    emit:
+      direction: long
+      confidence: 0.7
+      horizon: long
+      rationale_hint: 杯柄形态突破：U 型杯柄完成后放量突破柄沿，中线主升启动
+      entry: close
+      stop_loss: "cuphandle['stop'] if cuphandle.get('stop') else low"
+      take_profit:
+        - "cuphandle['target'] if cuphandle.get('target') else close * 1.25"
+  - when: "cuphandle.get('phase') == 'handle'"
+    emit:
+      direction: watch
+      confidence: 0.48
+      horizon: long
+      rationale_hint: 杯柄柄部整理中：缩量小幅回调，等待放量突破柄沿
+      entry: close
+      stop_loss: "cuphandle['stop'] if cuphandle.get('stop') else low"
+      take_profit:
+        - "cuphandle['target'] if cuphandle.get('target') else close * 1.25"
+drawings:
+  - kind: trendline
+    from_structure: cuphandle_cup
+    label: 杯体
+    style:
+      color: "#0ea5e9"
+  - kind: trendline
+    from_structure: cuphandle_handle
+    label: 柄部
+    style:
+      color: "#9333ea"
+      dash: true
+  - kind: hline
+    at: "cuphandle['pivot'] if cuphandle.get('pivot') else high"
+    label: 柄沿突破位
+    style:
+      color: "#dc2626"
+      dash: true
+llm:
+  system_hint: 杯柄要求 U 型底（非 V 型）、柄部在杯体上半部缩量整理；突破必须放量，柄深不超过杯深一半
+  fields: [narrative, risk]

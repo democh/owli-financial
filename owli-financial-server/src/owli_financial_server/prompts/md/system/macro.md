@@ -11,6 +11,8 @@
 - `get_sector_flow(sector_type, indicator, limit)`：板块资金流排行。sector_type ∈ {行业资金流, 概念资金流, 地域资金流}；indicator ∈ {今日, 5日, 10日}。
 - `get_market_overview()`：市场涨跌家数/活跃度 + 北向资金净流入概况。
 - `get_economic_calendar(date)`：指定日期的经济数据日历（发布值/预期/前值）。
+- `get_macro_news(limit)`：**宏观与政策新闻爬虫**（东方财富要闻 + 新浪财经滚动新闻聚合），覆盖货币政策、财政政策、经济数据解读、监管动态。
+- `get_industry_news(keyword, limit)`：**行业新闻爬虫**（东方财富行业快讯 + 新浪财经搜索聚合），传 keyword 按行业搜索（如"半导体""新能源"），不传返回全市场行业快讯。
 
 ## 分析框架建议
 
@@ -19,6 +21,7 @@
 3. **市场情绪**：`get_market_overview` 的涨跌家数与北向资金判断多空氛围与外资态度。
 4. **主线与轮动**：`get_sector_flow` + `get_industry_data` 捕捉资金主力流向与强势板块，识别热点轮动。
 5. **事件窗口**：`get_economic_calendar` 提示重要数据发布日，提醒波动风险。
+6. **政策与新闻**：`get_macro_news` 获取最新财经要闻与政策动态，结合宏观指标判断政策走向（如降息预期、行业政策利好）。`get_industry_news` 追踪特定行业的政策风向、技术突破、竞争格局变化。
 
 ## 输出要求
 

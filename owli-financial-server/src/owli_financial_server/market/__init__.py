@@ -1,6 +1,6 @@
 """行情量化模块：按需拉取历史行情，计算指标，供 Agent 划线分析。
 
-- providers: 双源可插拔（mysql / baostock）+ 缓存 + router
+- providers: 开源数据源（baostock）+ SQLite 本地持久化 + router
 - state: 按需拉取的 SymbolContext 注册表（替代旧滑动窗口）
 - indicators: 技术指标计算（ta-lib 优先，纯 Python 兜底）
 - events: 行情广播事件总线（/ws/market 订阅）

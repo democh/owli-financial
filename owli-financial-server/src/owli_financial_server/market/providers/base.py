@@ -41,8 +41,13 @@ class MarketDataProvider(Protocol):
     supports_periods: set[str]     # 支持的周期集合，如 {"1m","5m","1d"}
     supports_markets: set[str]     # 支持的市场集合，如 {"SH","SZ","HK","US"}
 
-    def list_symbols(self, market: str = "", keyword: str = "") -> list[SymbolMeta]:
-        """按市场/关键词搜索标的。空关键词允许返回默认列表或热门列表。"""
+    def list_symbols(
+        self, market: str = "", keyword: str = "", type: str = "",
+    ) -> list[SymbolMeta]:
+        """按市场/关键词搜索标的，可按 type 过滤（stock/index/etf）。
+
+        空关键词允许返回默认列表或热门列表。
+        """
         ...
 
     def fetch_bars(

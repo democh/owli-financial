@@ -100,6 +100,52 @@ function normalizeChartConfig(raw: unknown): ChartConfig {
   return obj as unknown as ChartConfig
 }
 
+/**
+ * K线数据归一化：兼容多种输入格式，统一输出 ECharts 原生 [open, close, low, high]。
+ * 支持格式：
+ *  - [open, high, low, close]  （金融标准 OHLC，LLM 最常生成）
+ *  - [open, close, low, high]  （ECharts 原生 OCLH）
+ *  - [timestamp, open, high, low, close] / [timestamp, open, close, low, high]
+ *  - { open, high, low, close } 对象格式（字段名兼容 o/h/l/c 简写）
+ * 启发式判定：OHLC 中 v1(high)≥v3(close) 恒成立；OCLH 中 v1(close)≤v3(high) 恒成立。
+ * 按整段序列投票决定格式，避免单根十字星/涨停板误判。
+ */
+function normalizeCandleData(raw: unknown): number[][] {
+  if (!Array.isArray(raw)) return []
+  const quads: number[][] = []
+  for (const item of raw) {
+    let arr: number[] | undefined
+    if (Array.isArray(item)) {
+      arr = item.filter((x) => typeof x === 'number') as number[]
+      if (arr.length < 4) continue
+      // 5 个数值且首项像时间戳（>1e9，对应 2001-09 后的秒级 ts）→ 视为前缀
+      if (arr.length >= 5 && arr[0] > 1e9) arr = arr.slice(1)
+    } else if (item && typeof item === 'object') {
+      const obj = item as Record<string, unknown>
+      const o = obj.open ?? obj.o
+      const h = obj.high ?? obj.h
+      const l = obj.low ?? obj.l
+      const c = obj.close ?? obj.c
+      if (typeof o !== 'number' || typeof h !== 'number' || typeof l !== 'number' || typeof c !== 'number') continue
+      arr = [o, h, l, c]
+    } else continue
+    if (!isFinite(arr[0]) || !isFinite(arr[1]) || !isFinite(arr[2]) || !isFinite(arr[3])) continue
+    quads.push([arr[0], arr[1], arr[2], arr[3]])
+  }
+  if (quads.length === 0) return []
+  // 投票：v1>v3 倾向 OHLC；v1<v3 倾向 OCLH；相等不计
+  let ohlcScore = 0, oclhScore = 0
+  for (const q of quads) {
+    if (q[1] > q[3]) ohlcScore++
+    else if (q[1] < q[3]) oclhScore++
+  }
+  const isOhlc = ohlcScore >= oclhScore
+  return quads.map(([v0, v1, v2, v3]) =>
+    // OHLC [o,h,l,c] → [o,c,l,h]；OCLH 原样输出
+    isOhlc ? [v0, v3, v2, v1] : [v0, v1, v2, v3]
+  )
+}
+
 function buildOption(cfg: ChartConfig): echarts.EChartsCoreOption {
   const type = cfg.type === 'area' ? 'line' : cfg.type
   const colors = CHART_PALETTE
@@ -298,11 +344,26 @@ function buildOption(cfg: ChartConfig): echarts.EChartsCoreOption {
 
   // K线图
   if (type === 'candlestick') {
-    const candleData = cfg.series[0]?.data ?? []
+    // 归一化为 ECharts 原生 [open, close, low, high]，避免 OHLC 顺序误判导致红绿失真
+    const candleData = normalizeCandleData(cfg.series[0]?.data)
     return {
       color: colors,
       title: cfg.title ? { text: cfg.title, left: 'center', textStyle: { fontSize: 14, fontWeight: 600, color: '#1e293b' } } : undefined,
-      tooltip: { trigger: 'axis', axisPointer: { type: 'cross' } },
+      tooltip: {
+        trigger: 'axis',
+        axisPointer: { type: 'cross' },
+        formatter: (p: unknown) => {
+          const param = (p as Array<{ data: number[]; name: string }>)?.[0]
+          if (!param?.data) return ''
+          const [o, c, l, h] = param.data
+          const chg = o ? (((c - o) / o) * 100) : 0
+          const sign = c >= o ? '+' : ''
+          return `${param.name}<br/>` +
+            `开: ${o?.toFixed(2)}  收: ${c?.toFixed(2)}<br/>` +
+            `低: ${l?.toFixed(2)}  高: ${h?.toFixed(2)}<br/>` +
+            `涨跌: <b style="color:${c >= o ? '#ef4444' : '#22c55e'}">${sign}${chg.toFixed(2)}%</b>`
+        },
+      },
       xAxis: {
         type: 'category',
         data: cfg.xAxis ?? candleData.map((_, i) => `${i + 1}`),
@@ -320,6 +381,7 @@ function buildOption(cfg: ChartConfig): echarts.EChartsCoreOption {
       series: [{
         type: 'candlestick',
         data: candleData,
+        // A股惯例：红涨绿跌
         itemStyle: {
           color: '#ef4444', color0: '#22c55e',
           borderColor: '#ef4444', borderColor0: '#22c55e',

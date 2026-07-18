@@ -13,11 +13,10 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 from typing import Any
 
-from ..prompts import build_multi_turn_guardrails, build_summarize_prompt
+from ..prompts import build_multi_turn_guardrails
 from ..prompts.messages import history_summary_msg
 
 logger = logging.getLogger(__name__)
@@ -40,21 +39,20 @@ _CRITICAL_KEYWORDS = (
     "不允许", "不可以", "remember", "always", "never", "must", "important",
 )
 
-# 实体提取停用词
-_ENTITY_STOPWORDS = frozenset({
-    "True", "OpenAI", "None", "HTML", "TODO", "URL", "Firefox", "Session",
-    "Windows", "Agent", "Ubuntu", "Debian", "Redis", "Safari", "README",
-    "Docker", "Config", "ASCII", "MacOS", "Logger", "JSON", "HTTPS", "Null",
-    "UX", "MySQL", "SQL", "WebSocket", "Python", "Chrome", "Debug", "Linux",
-    "UTF", "CSV", "Node", "False", "Warning", "CSS", "FIXME", "GitLab",
-    "BUG", "API", "HTTP", "Info", "Error", "GitHub", "OK", "UI", "NOTE",
-})
-
 # 折叠标记
 _FOLD_MARKER = "➤⬜"
 _FOLD_KEEP_CHARS = 300
 
 EMERGENCY_COMPRESS_MSG = "[上下文紧急压缩：仅保留最近消息]"
+
+# tool 结果关键数据点提取（金融场景：压缩摘要中保留关键数值，减少跨轮幻觉/重查）
+_FINANCE_DATA_KEYS = (
+    "收盘价", "开盘价", "最高价", "最低价", "最新价", "涨跌幅", "涨跌额",
+    "成交量", "成交额", "换手率", "市盈率", "市净率", "总市值", "流通市值",
+    "close", "open", "high", "low", "price", "pct_chg", "volume", "amount",
+    "turnover", "pe", "pb", "market_cap",
+)
+_NUM_PATTERN = r"([+-]?\d[\d,]*\.?\d*\s*(?:%|亿|万|元|手|股|倍)?)"
 
 
 # ---------------------------------------------------------------------------
@@ -137,7 +135,7 @@ class ContextManager:
     """Agent 上下文管理器：消息组装、Token 预算、压缩、guardrails/skills 注入。"""
 
     _WARNING_RATIO = 0.7
-    _SUMMARY_MAX_CHARS = 2000
+    _SUMMARY_MAX_CHARS = 3000
 
     def __init__(self, agent: Any) -> None:
         self._agent = agent
@@ -152,18 +150,70 @@ class ContextManager:
     # Token 追踪
     # ------------------------------------------------------------------
 
-    def track_usage(self, resp: dict) -> None:
-        """从 LLM 响应中提取 token 用量并累加到累计值。"""
-        usage = resp.get("usage") or {}
-        self._agent._total_tokens += usage.get("total_tokens", 0)
+    def note_cache_usage(self, cached_tokens: int, prompt_tokens: int) -> None:
+        """记录单次 LLM 调用的 prefix 缓存命中情况。
+
+        连续多次无缓存命中（且 prompt 达到一定规模）时日志告警，
+        说明 system prompt / 消息前缀稳定性可能存在问题。
+        """
+        if cached_tokens == 0 and prompt_tokens > 1000:
+            self._consecutive_cache_misses += 1
+            if self._consecutive_cache_misses >= 3:
+                logger.warning(
+                    f"连续 {self._consecutive_cache_misses} 次 LLM 调用无缓存命中，"
+                    f"前缀稳定性可能存在问题"
+                )
+        else:
+            self._consecutive_cache_misses = 0
+
+    def current_context_tokens(self, include_tools: bool = False) -> int:
+        """估算当前实际上下文负载的 token 数（统一计量入口）。
+
+        与 build_llm_messages() 的实际发送口径一致：
+        - 已折叠的 tool 结果按折叠后长度估算（而非原始全文）
+        - 末尾追加的 guardrails/skills/board_failures 计入
+        - include_tools=True 时额外累加 tools schema 估算（供 preflight 使用）
+
+        复用 _estimate_msg_tokens 的消息级缓存，长对话每轮调用开销可忽略。
+        """
+        a = self._agent
+        total = 0
+        for i, msg in enumerate(a.messages):
+            if i in self._folded_indices:
+                content = msg.get("content", "")
+                if isinstance(content, str) and len(content) > _FOLD_KEEP_CHARS:
+                    # 折叠后实际发送的近似长度：标记 + 工具名 + 保留前缀
+                    folded_len = _FOLD_KEEP_CHARS + len(msg.get("name", "")) + 20
+                    total += max(1, folded_len // _CHARS_PER_TOKEN)
+                    continue
+            total += _estimate_msg_tokens(msg)
+        # 末尾追加的三类 system 消息（build_llm_messages 时附加，不占 messages）
+        for extra in (self._current_skills, self._current_guardrails, self._current_board_failures):
+            if extra:
+                total += _estimate_tokens(extra)
+        if include_tools:
+            try:
+                from ..tool.intent_router import get_active_tool_names
+                active_tools = get_active_tool_names(a._active_groups)
+                schemas = a.registry.list_schemas_subset(active_tools)
+                if schemas:
+                    total += _estimate_tokens(json.dumps(schemas, ensure_ascii=False))
+            except Exception:
+                pass
+        return total
 
     def maybe_warn_token_usage(self) -> None:
-        """Token 用量达到预警阈值时发射警告事件，提醒用户可手动压缩。"""
+        """当前上下文负载达到预警阈值时发射警告事件，提醒用户可手动压缩。
+
+        基于 current_context_tokens() 的当前负载（而非累计消耗），
+        压缩释放后用量下降即停止告警，不会每轮重复刷屏。
+        """
         a = self._agent
         threshold = a.config.context_token_threshold
         if threshold <= 0:
             return
-        ratio = a._total_tokens / threshold
+        current = self.current_context_tokens()
+        ratio = current / threshold
         if ratio < self._WARNING_RATIO:
             return
         if getattr(a, "_token_warned", False):
@@ -172,7 +222,7 @@ class ContextManager:
         pct = int(ratio * 100)
         a._emit({
             "type": "token_warning",
-            "total_tokens": a._total_tokens,
+            "total_tokens": current,
             "threshold": threshold,
             "usage_pct": pct,
             "message": f"上下文已使用约 {pct}%，可点击顶栏压缩按钮主动释放空间",
@@ -211,7 +261,6 @@ class ContextManager:
         a = self._agent
         interval = a.config.guardrails_interval
         if iteration == 0 or (iteration > 0 and iteration % interval == 0):
-            mode = getattr(a.config, "mode", "work")
             guardrails = build_multi_turn_guardrails()
             if guardrails:
                 self._current_guardrails = guardrails
@@ -378,14 +427,15 @@ class ContextManager:
         且上一轮已被扫过一次，无需重复。压缩后由压缩逻辑显式重置计数器。
         """
         a = self._agent
-        estimated = sum(_estimate_msg_tokens(m) for m in a.messages)
+        # 统一计量口径：含折叠替换 + 追加注入 + tools schema，与实际发送负载一致
+        estimated = self.current_context_tokens(include_tools=True)
         safe_limit = int(a.config.context_token_threshold * 0.7)
 
         if estimated >= safe_limit:
             logging.getLogger(__name__).info(
                 f"Preflight: 估算 {estimated} tokens >= 安全阈值 {safe_limit}，强制压缩"
             )
-            self.compress_context(force=True)
+            self.compress_context()
 
         # 增量 orphan 扫描
         cur_len = len(a.messages)
@@ -398,8 +448,8 @@ class ContextManager:
 
         原实现基于 ``_total_tokens`` 计数决策，与 preflight_check 基于消息文本估算
         的路径存在双通道分裂（可能一路已压缩、另一路仍旧继续触发）。现在统一走
-        preflight_check：它使用带缓存的 ``_estimate_msg_tokens`` 汇总，并且在超限时
-        触发同一份 compress_context(force=True)。
+        preflight_check：它基于 current_context_tokens() 按实际发送口径汇总，
+        并且在超限时触发同一份 compress_context()。
         agent.py 的调用点保留即可，不再会产生重复压缩。
         """
         self.preflight_check()
@@ -408,15 +458,15 @@ class ContextManager:
     # 上下文压缩
     # ------------------------------------------------------------------
 
-    def compress_context(self, force: bool = False) -> dict:
-        """主动压缩上下文（可由前端手动触发）。
+    def compress_context(self) -> dict:
+        """主动压缩上下文（可由前端手动触发或 preflight 自动触发）。
 
         分层压缩策略（Tiered Context）：
-        1. CRITICAL 永不压缩（用户约束/TurnBoard 快照）
-        2. DISPOSABLE 优先丢弃（早期 guardrails/skills 注入）
-        3. NORMAL 通过 LLM 摘要压缩
-        4. HIGH 和 CRITICAL 保留不动
-        5. 压缩后注入 TurnBoard.snapshot() 作为抗压缩锚点
+        1. CRITICAL 永不压缩（用户约束），与 HIGH 共享 max_critical_messages 上限
+        2. DISPOSABLE 优先丢弃（循环警告/截断提醒等临时注入）
+        3. NORMAL 通过结构化摘要压缩；历史摘要滚动合并，全局至多一条
+        4. recent 窗口对齐 turn 边界，不拆散 assistant(tool_calls) 与 tool 配对
+        5. 压缩后注入 TurnBoard.snapshot() 作为抗压缩锚点（删旧追新，仅留最新）
         """
         a = self._agent
         keep = a.config.keep_recent
@@ -424,50 +474,81 @@ class ContextManager:
         if len(a.messages) <= keep + 1:
             return {"compressed": False, "reason": "消息数不足，无需压缩"}
 
-        # 分离 system / middle / recent
-        system = [m for m in a.messages if m.get("role") == "system" and m.get("_sysmark") is None]
         before_count = len(a.messages)
-        before_tokens = a._total_tokens
-
-        # 取出可压缩的中间消息（保留 system[0] 和最近 keep 条）
+        before_tokens = self.current_context_tokens()
         all_msgs = a.messages
-        # 找到非 system 的消息边界
-        non_system_start = 0
-        for i, m in enumerate(all_msgs):
-            if m.get("role") != "system":
-                non_system_start = i
+
+        # 永久保留的 system 消息：主 system prompt + 无标记且非 DISPOSABLE 者。
+        # DISPOSABLE 临时提醒（循环警告/截断提醒等）不进入保留集，随压缩丢弃。
+        def _is_kept_system(m: dict) -> bool:
+            return (
+                m.get("role") == "system"
+                and m.get("_sysmark") is None
+                and m.get("_priority", PRIORITY_NORMAL) != PRIORITY_DISPOSABLE
+            )
+
+        system_kept = [m for m in all_msgs if _is_kept_system(m)]
+
+        # 检出上一轮历史摘要，滚动合并进新摘要（全局至多一条）
+        old_summary_text = ""
+        for m in all_msgs:
+            if m.get("role") == "system" and m.get("_sysmark") == "history_summary":
+                old_summary_text = self._strip_summary_wrapper(self._extract_message_text(m))
                 break
 
-        recent_start = max(non_system_start, len(all_msgs) - keep)
-        middle = all_msgs[non_system_start:recent_start]
-        recent = all_msgs[recent_start:]
+        # 参与压缩流程的消息流（排除保留 system 与旧摘要）
+        flow = [
+            m for m in all_msgs
+            if not _is_kept_system(m)
+            and not (m.get("role") == "system" and m.get("_sysmark") == "history_summary")
+        ]
+        if len(flow) <= keep:
+            return {"compressed": False, "reason": "消息数不足，无需压缩"}
 
-        # 分离 CRITICAL 和 DISPOSABLE
-        critical_msgs = []
-        compressible = []
-        demoted = []
-        max_critical = getattr(a.config, "max_critical_messages", 8)
-
-        for m in middle:
-            prio = m.get("_priority", PRIORITY_NORMAL)
-            if prio == PRIORITY_CRITICAL:
-                if len(critical_msgs) < max_critical:
-                    critical_msgs.append(m)
-                else:
-                    demoted.append(m)
-            elif prio == PRIORITY_DISPOSABLE:
-                continue  # 丢弃
-            elif prio == PRIORITY_HIGH:
-                critical_msgs.append(m)  # HIGH 保留
+        # recent 窗口对齐 turn 边界：切点落在 tool 或 assistant(tool_calls) 上时
+        # 向前回退，避免把调用对与结果拆散产生孤儿 tool_calls
+        recent_start = max(0, len(flow) - keep)
+        backoff = 10
+        while recent_start > 0 and backoff > 0:
+            m = flow[recent_start]
+            if m.get("role") == "tool":
+                recent_start -= 1
+                backoff -= 1
+            elif m.get("role") == "assistant" and m.get("tool_calls"):
+                recent_start -= 1
+                backoff -= 1
             else:
-                compressible.append(m)
+                break
 
-        compressible.extend(demoted)
+        middle = flow[:recent_start]
+        recent = flow[recent_start:]
 
-        # 生成结构化摘要
+        # 分层：CRITICAL/HIGH 合并计数上限（超出时最旧的降级进入摘要），
+        # 旧 TurnBoard 快照由末尾 inject_system_once 删旧追新，此处不保留
+        max_critical = getattr(a.config, "max_critical_messages", 8)
+        important: list[dict] = []
+        for m in middle:
+            if m.get("role") == "system" and m.get("_sysmark") == "board_snapshot":
+                continue
+            prio = m.get("_priority", PRIORITY_NORMAL)
+            if prio in (PRIORITY_CRITICAL, PRIORITY_HIGH):
+                important.append(m)
+
+        critical_msgs = important[-max_critical:] if len(important) > max_critical else important
+        keep_ids = {id(m) for m in critical_msgs}
+
+        # 可压缩集保持原始时序（降级的重要消息按原位置参与摘要）
+        compressible = [
+            m for m in middle
+            if id(m) not in keep_ids
+            and m.get("_priority", PRIORITY_NORMAL) != PRIORITY_DISPOSABLE
+            and not (m.get("role") == "system" and m.get("_sysmark") == "board_snapshot")
+        ]
+
+        # 生成结构化摘要（滚动合并旧摘要）
         summary = ""
-        if compressible:
-            summary = self._build_structured_summary(compressible)
+        if compressible or old_summary_text:
+            summary = self._build_structured_summary(compressible, prior_summary=old_summary_text)
 
         # 注入 TurnBoard 快照作为抗压缩锚点
         snapshot = ""
@@ -475,23 +556,28 @@ class ContextManager:
             snapshot = a.board.snapshot(max_chars=1500)
 
         # 重组消息
-        a.messages = list(system) + critical_msgs
+        a.messages = list(system_kept) + critical_msgs
         if summary:
             a.messages.append({
                 "role": "system",
                 "content": history_summary_msg(summary),
-            })
-        if snapshot:
-            a.messages.append({
-                "role": "system",
-                "content": snapshot,
-                "_sysmark": "board_snapshot",
+                "_sysmark": "history_summary",
                 "_priority": PRIORITY_HIGH,
             })
         a.messages.extend(recent)
+        if snapshot:
+            # 删旧追新：全局仅留最新一份快照
+            self.inject_system_once("board_snapshot", snapshot, priority=PRIORITY_HIGH)
+        else:
+            # 新一轮 TurnBoard 为空时清除过期快照
+            a.messages = [
+                msg for msg in a.messages
+                if not (msg.get("role") == "system" and msg.get("_sysmark") == "board_snapshot")
+            ]
 
         after_count = len(a.messages)
-        saved_tokens = before_tokens - a._total_tokens
+        after_tokens = self.current_context_tokens()
+        saved_tokens = max(0, before_tokens - after_tokens)
 
         # 重置状态
         a._token_warned = False
@@ -507,13 +593,24 @@ class ContextManager:
             "before_messages": before_count,
             "after_messages": after_count,
             "before_tokens": before_tokens,
-            "after_tokens": a._total_tokens,
-            "saved_tokens": max(0, saved_tokens),
+            "after_tokens": after_tokens,
+            "saved_tokens": saved_tokens,
             "has_summary": bool(summary),
         }
 
         a._emit({"type": "context_compressed", **result})
         return result
+
+    @staticmethod
+    def _strip_summary_wrapper(text: str) -> str:
+        """剥离 history_summary_msg 的外层包装，提取可滚动合并的摘要正文。"""
+        prefix = "## 历史对话摘要"
+        suffix = "（以上为早期对话的压缩摘要，后续为最近消息）"
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+        if text.endswith(suffix):
+            text = text[:-len(suffix)]
+        return text.strip()
 
     def emergency_compress(self) -> dict:
         """紧急压缩：当 LLM 返回 400 上下文超长时调用。"""
@@ -521,10 +618,9 @@ class ContextManager:
         a = self._agent
 
         # 先尝试正常压缩
-        self.compress_context(force=True)
+        self.compress_context()
 
-        total_chars = sum(len(m.get("content", "") or "") for m in a.messages)
-        estimated_tokens = total_chars // _CHARS_PER_TOKEN
+        estimated_tokens = self.current_context_tokens()
         safe_limit = int(a.config.context_token_threshold * 0.7)
 
         if estimated_tokens <= safe_limit:
@@ -549,8 +645,7 @@ class ContextManager:
             _log.info(f"Emergency compress: 截断 {truncated} 条长消息")
 
         # 如果仍超限，只保留 system + 最近几条
-        total_chars = sum(len(m.get("content", "") or "") for m in a.messages)
-        estimated_tokens = total_chars // _CHARS_PER_TOKEN
+        estimated_tokens = self.current_context_tokens()
 
         if estimated_tokens > safe_limit:
             # 保留 system 消息和最近 3 条
@@ -564,13 +659,13 @@ class ContextManager:
             a.messages.append({
                 "role": "system",
                 "content": EMERGENCY_COMPRESS_MSG,
+                "_sysmark": "emergency_notice",
             })
 
         self._folded_indices.clear()
         self._last_orphan_check_len = -1
 
-        total_chars = sum(len(m.get("content", "") or "") for m in a.messages)
-        estimated_tokens = total_chars // _CHARS_PER_TOKEN
+        estimated_tokens = self.current_context_tokens()
 
         return {
             "emergency": True,
@@ -818,17 +913,33 @@ class ContextManager:
                 parts.append(f"[{role}] {content[:150]}...")
         return "\n".join(parts)[:ContextManager._SUMMARY_MAX_CHARS]
 
-    def _build_structured_summary(self, old_messages: list[dict]) -> str:
+    # 摘要条目淘汰优先级（数值越大越先被淘汰，[用户]/[结论] 最后淘汰）
+    _TAG_PRIORITY = {"[用户]": 0, "[结论]": 1, "[决策]": 2, "[调用]": 3, "[操作]": 4}
+
+    def _build_structured_summary(self, old_messages: list[dict], prior_summary: str = "") -> str:
         """确定性结构化提取：从可压缩消息中提取关键事实骨架。
 
         零 LLM 调用，纯规则提取，保留因果链骨架：
         - user 消息：保留前 200 字符（用户意图不可丢）
-        - assistant（纯文本）：保留前 100 字符，标记为 [决策]
-        - assistant（tool_calls）：提取工具名 + 参数摘要
-        - tool 消息：tool_name + success/fail + 关键提示
+        - assistant 最终结论（轮末无 tool_calls 文本）：保留前 500 字符 [结论]
+        - assistant 中间文本：保留前 100 字符 [决策]
+        - assistant（tool_calls）：提取工具名 + 参数摘要 [调用]
+        - tool 消息：tool_name + success/fail + 关键数据点 [操作]
+        - prior_summary：上一轮摘要条目滚动合并（全局单摘要）
+
+        超限时按条目优先级淘汰（先 [操作] 流水，再 [调用]，保 [用户]/[结论]），
+        替代旧版无效的头尾硬截断。
         """
-        entries = []
-        for m in old_messages:
+        entries: list[str] = []
+        # 滚动合并：上一轮摘要条目作为最旧条目前置，随新条目一起参与淘汰
+        if prior_summary:
+            for line in prior_summary.splitlines():
+                line = line.strip()
+                if line.startswith("- ["):
+                    entries.append(line)
+
+        n = len(old_messages)
+        for idx, m in enumerate(old_messages):
             role = m.get("role", "")
             content = m.get("content", "")
             if not content:
@@ -859,271 +970,62 @@ class ContextManager:
                     call_summary = ", ".join(names)
                     entries.append(f"- [调用] {call_summary[:150]}")
                 elif text:
-                    entries.append(f"- [决策] {text[:100]}")
+                    # 轮末最终结论（其后为 user 消息或已是末尾）享有更高保留预算
+                    is_conclusion = idx == n - 1 or old_messages[idx + 1].get("role") == "user"
+                    if is_conclusion:
+                        entries.append(f"- [结论] {text[:500]}")
+                    else:
+                        entries.append(f"- [决策] {text[:100]}")
             elif role == "tool":
                 success, hint = self._judge_tool_result(text)
                 status = "成功" if success else "失败"
                 name = m.get("name", "")
                 result = f"- [操作] {name} → {status}"
-                if hint:
+                if success:
+                    # 提取关键数据点（如 收盘价/涨跌幅/市盈率），压缩后跨轮引用有据可依
+                    points = self._extract_data_points(text)
+                    if points:
+                        result += " | 数据: " + ", ".join(points)
+                elif hint:
                     result += f" | {hint[:80]}"
                 entries.append(result)
 
         if not entries:
             return ""
 
-        summary = "## 历史操作摘要（结构化提取）\n\n" + "\n".join(entries)
+        header = "## 历史操作摘要（结构化提取）\n\n"
+        summary = header + "\n".join(entries)
+        # 按优先级淘汰：最旧的最低优先级条目先删（先 [操作] 后 [调用]，保 [用户]/[结论]）
+        while len(summary) > self._SUMMARY_MAX_CHARS and len(entries) > 3:
+            worst_idx = 0
+            worst_prio = self._TAG_PRIORITY.get(self._entry_tag(entries[0]), 4)
+            for i in range(1, len(entries)):
+                p = self._TAG_PRIORITY.get(self._entry_tag(entries[i]), 4)
+                if p > worst_prio:
+                    worst_prio = p
+                    worst_idx = i
+            entries.pop(worst_idx)
+            summary = header + "\n".join(entries)
         if len(summary) > self._SUMMARY_MAX_CHARS:
-            # 保留前 N-3 条 + 最后 3 条
-            n = len(entries)
-            keep = max(3, n - 3)
-            head = entries[:keep]
-            tail = entries[-3:] if n > 3 else []
-            summary = "## 历史操作摘要（结构化提取）\n\n" + "\n".join(head + tail)
-            if len(summary) > self._SUMMARY_MAX_CHARS:
-                summary = summary[:self._SUMMARY_MAX_CHARS]
+            summary = summary[:self._SUMMARY_MAX_CHARS]
         return summary
 
-    def _summarize_old_messages(self, old_messages: list[dict]) -> str:
-        """[DEPRECATED] 对旧消息调用 LLM 生成摘要。
+    @staticmethod
+    def _entry_tag(entry: str) -> str:
+        """提取摘要条目的标记（如 [用户]/[结论]），用于淘汰优先级判定。"""
+        for tag in ("[用户]", "[结论]", "[决策]", "[调用]", "[操作]"):
+            if entry.startswith(f"- {tag}"):
+                return tag
+        return "[操作]"
 
-        已被 _build_structured_summary() 替代。保留此方法仅为向后兼容。
-        新代码请勿调用此方法。
-        """
-        return self._build_structured_summary(old_messages)
-
-
-# ---------------------------------------------------------------------------
-# ContextBuilder（自动上下文发现，大部分已移除）
-# ---------------------------------------------------------------------------
-
-class ContextBuilder:
-    """自动上下文发现器（模仿 Cursor 的 Auto-Context）。
-
-    大部分功能已随 intelligence/git_ops 模块移除，保留接口兼容性。
-    """
-
-    _DIFF_KEYWORDS = frozenset({
-        "diff", "变更", "改了", "修改", "改动", "changed", "modified",
-        "最近改", "刚才改", "上一次",
-    })
-
-    def __init__(self, workspace: str, max_context_tokens: int = 8000) -> None:
-        self._workspace = workspace
-        self._max_tokens = max_context_tokens
-
-    def set_workspace(self, workspace: str) -> None:
-        self._workspace = workspace
-
-    def _estimate_tokens(self, text: str) -> int:
-        """粗略估算 token 数（与全局 _estimate_tokens 统一口径：2 字符/token）。"""
-        return max(1, len(text) // _CHARS_PER_TOKEN)
-
-    def _get_project_structure(self) -> str:
-        """获取项目结构摘要（已移除 intelligence 模块）。"""
-        return ""
-
-    def _get_git_diff_context(self) -> str:
-        """获取 Git diff 摘要（已移除 git_ops 模块）。"""
-        return ""
-
-    def _get_semantic_context(self, query: str, token_budget: int) -> str:
-        """语义搜索相关代码（已移除 intelligence 模块）。"""
-        return ""
-
-    def _read_file_context(self, file_path: str, token_budget: int) -> str:
-        """读取文件内容作为上下文（P6：超长时按头 70% / 尾 30% 保留）。"""
-        full = os.path.join(self._workspace, file_path)
-        if not os.path.isfile(full):
-            return ""
-        try:
-            with open(full, encoding="utf-8", errors="replace") as f:
-                content = f.read()
-        except OSError:
-            return ""
-        char_budget = token_budget * _CHARS_PER_TOKEN
-        if len(content) <= char_budget:
-            return f"--- {file_path} ---\n{content}\n"
-        head_len = int(char_budget * 0.7)
-        tail_len = char_budget - head_len
-        return (
-            f"--- {file_path} (截断) ---\n"
-            f"{content[:head_len]}\n"
-            f"... [省略 {len(content) - char_budget} 字符] ...\n"
-            f"{content[-tail_len:]}\n"
-        )
-
-    def _should_inject_diff(self, user_message: str) -> bool:
-        """检测用户消息是否回指最近变更，自动注入 git diff 上下文。"""
-        lower = user_message.lower()
-        return any(kw in lower for kw in self._DIFF_KEYWORDS)
-
-    def _extract_entities(self, text: str) -> list[str]:
-        """从用户消息中提取可能的代码实体（函数名/类名/文件名）。"""
-        # 提取 CamelCase / snake_case 标识符
-        candidates = re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}", text)
-        return [
-            c for c in candidates
-            if c not in _ENTITY_STOPWORDS and len(c) >= 3
-        ]
-
-    def _find_test_file(self, file_path: str) -> str | None:
-        """查找文件对应的测试文件。
-
-        支持常见命名约定：
-        - foo.py -> test_foo.py / tests/test_foo.py
-        - foo.ts -> foo.test.ts / foo.spec.ts / __tests__/foo.test.ts
-        """
-        base, ext = os.path.splitext(file_path)
-        candidates = []
-        if ext == ".py":
-            name = os.path.basename(base)
-            candidates = [
-                f"test_{name}.py",
-                f"tests/test_{name}.py",
-                f"{base}_test.py",
-            ]
-        elif ext == ".ts":
-            candidates = [
-                f"{base}.test.ts",
-                f"{base}.spec.ts",
-                f"__tests__/{os.path.basename(base)}.test.ts",
-            ]
-        elif ext == ".js":
-            candidates = [
-                f"{base}.test.js",
-                f"{base}.spec.js",
-                f"__tests__/{os.path.basename(base)}.test.js",
-            ]
-        for c in candidates:
-            full = os.path.join(self._workspace, c)
-            if os.path.isfile(full):
-                return c
-        return None
-
-    def auto_discover_context(
-        self, user_message: str, max_files: int = 5, token_budget: int = 4000,
-    ) -> str:
-        """自动发现与用户请求相关的文件上下文（Auto-Context，模仿 Cursor）。
-
-        策略：
-        1. 从用户消息中提取关键实体（函数名/类名/文件名）
-        2. 用 search_symbols 定位这些实体的定义
-        3. 查找关联测试文件（foo.py -> test_foo.py）
-        4. 查找依赖关系
-        """
-        # 语义搜索已移除，仅做文件名匹配
-        entities = self._extract_entities(user_message)
-        parts = []
-        budget = token_budget
-        found = 0
-
-        for entity in entities:
-            if found >= max_files or budget <= 0:
+    @staticmethod
+    def _extract_data_points(content: str, max_points: int = 3) -> list[str]:
+        """从成功的 tool 结果中提取关键金融数据点（如 收盘价 328.50、涨跌幅 +2.3%）。"""
+        points: list[str] = []
+        for key in _FINANCE_DATA_KEYS:
+            if len(points) >= max_points:
                 break
-            # 尝试直接作为文件路径
-            for ext in (".py", ".ts", ".js", ".tsx", ".jsx"):
-                candidate = f"{entity}{ext}"
-                full = os.path.join(self._workspace, candidate)
-                if os.path.isfile(full):
-                    content = self._read_file_context(candidate, budget)
-                    if content:
-                        parts.append(content)
-                        budget -= self._estimate_tokens(content)
-                        found += 1
-                        break
-
-        return "\n\n".join(parts)
-
-    def detect_project_tech(self) -> str:
-        """检测项目使用的框架和语言，生成摘要注入 prompt。
-
-        检测源：package.json / pyproject.toml / go.mod / Cargo.toml / pom.xml
-        """
-        checks = [
-            ("package.json", "Node.js/JavaScript"),
-            ("pyproject.toml", "Python"),
-            ("go.mod", "Go"),
-            ("Cargo.toml", "Rust"),
-            ("pom.xml", "Java/Maven"),
-        ]
-        detected = []
-        for filename, tech in checks:
-            if os.path.isfile(os.path.join(self._workspace, filename)):
-                detected.append(tech)
-        if not detected:
-            return ""
-        return f"项目技术栈：{', '.join(detected)}"
-
-    def build_context(
-        self,
-        user_message: str,
-        mentioned_files: list[str] | None = None,
-        include_git_diff: bool = False,
-        include_project_structure: bool = False,
-        auto_discover: bool = False,
-    ) -> str:
-        """构建增强上下文。
-
-        Args:
-            user_message: 用户消息文本
-            mentioned_files: @file 引用的文件路径列表
-            include_git_diff: 是否包含 Git diff
-            include_project_structure: 是否包含项目结构
-            auto_discover: 是否启用自动文件发现
-        """
-        parts: list[str] = []
-        token_budget = self._max_tokens
-
-        if include_project_structure:
-            struct_text = self._get_project_structure()
-            if struct_text:
-                parts.append(struct_text)
-                token_budget -= self._estimate_tokens(struct_text)
-
-        if mentioned_files:
-            for file_path in mentioned_files:
-                if token_budget <= 200:
-                    break
-                content = self._read_file_context(file_path, token_budget)
-                if content:
-                    parts.append(content)
-                    token_budget -= self._estimate_tokens(content)
-
-        if include_git_diff or self._should_inject_diff(user_message):
-            diff_text = self._get_git_diff_context()
-            if diff_text:
-                parts.append(diff_text)
-                token_budget -= self._estimate_tokens(diff_text)
-
-        if auto_discover:
-            auto_text = self.auto_discover_context(
-                user_message, max_files=5, token_budget=min(4000, token_budget),
-            )
-            if auto_text:
-                parts.append(auto_text)
-                token_budget -= self._estimate_tokens(auto_text)
-
-        return "\n\n".join(parts)
-
-
-# ---------------------------------------------------------------------------
-# 单例
-# ---------------------------------------------------------------------------
-
-_context_builder: ContextBuilder | None = None
-
-
-def get_context_builder() -> ContextBuilder:
-    """获取全局 ContextBuilder 单例。"""
-    global _context_builder
-    if _context_builder is None:
-        _context_builder = ContextBuilder(os.getcwd())
-    return _context_builder
-
-
-def init_context_builder(workspace: str) -> ContextBuilder:
-    """初始化全局 ContextBuilder。"""
-    global _context_builder
-    _context_builder = ContextBuilder(workspace)
-    return _context_builder
+            m = re.search(re.escape(key) + r"[\s:：=\"']*" + _NUM_PATTERN, content)
+            if m:
+                points.append(f"{key} {m.group(1).strip()}")
+        return points

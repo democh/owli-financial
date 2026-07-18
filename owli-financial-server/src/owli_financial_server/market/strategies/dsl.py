@@ -180,10 +180,13 @@ class SafeEvaluator:
         if _HAS_ASTEVAL:
             result = self._aeval(expr)
             if self._aeval.error:
-                msgs = "; ".join(e.get_error()[1] for e in self._aeval.error)
+                msgs = "; ".join(str(e.get_error()[1]) for e in self._aeval.error)
                 self._aeval.error = []
-                raise ValueError(f"表达式求值错误: {msgs}")
-            return result
+                if "NotImplementedError" not in msgs:
+                    raise ValueError(f"表达式求值错误: {msgs}")
+                # asteval minimal 不支持的语法（如 IfExp 三元表达式）→ 受限 eval 兜底
+            else:
+                return result
         # 兜底：受限 eval，禁 __
         if "__" in expr or "import" in expr or "open(" in expr or "exec" in expr:
             raise ValueError("表达式包含禁用字符")
@@ -255,6 +258,19 @@ def build_variables(
         "divergence": indicators.get("divergence"),
         # 缠论结构
         "chanlun": indicators.get("chanlun") or {},
+        # 趋势线 / 通道
+        "trendlines": indicators.get("trendlines") or {},
+        # 梅开二度形态
+        "meikaierdu": indicators.get("meikaierdu") or {},
+        # 战法形态
+        "longhuitou": indicators.get("longhuitou") or {},
+        "laoyatou": indicators.get("laoyatou") or {},
+        "vcp": indicators.get("vcp") or {},
+        "liangzhu": indicators.get("liangzhu") or {},
+        "cuphandle": indicators.get("cuphandle") or {},
+        "qixing": indicators.get("qixing") or {},
+        "wyckoff": indicators.get("wyckoff") or {},
+        "harmonic": indicators.get("harmonic") or {},
         # inputs 展开为顶级变量（如 ma_fast=20 → ma_fast 可直接引用）
         **{k: v for k, v in (inputs or {}).items() if isinstance(k, str) and k.isidentifier()},
     }

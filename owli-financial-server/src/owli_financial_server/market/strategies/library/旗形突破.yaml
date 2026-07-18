@@ -1,0 +1,40 @@
+name: 旗形突破
+description: 急涨旗杆 + 小幅下倾/横盘旗面缩量整理 + 放量突破旗面上沿（趋势中继）
+timeframes: [1d, 60m]
+inputs:
+  min_confidence: 0.68
+signals:
+  - when: "qixing.get('phase') == 'breakout'"
+    emit:
+      direction: long
+      confidence: 0.68
+      horizon: short
+      rationale_hint: 旗形突破：旗面整理充分后放量续涨，趋势中继加仓点
+      entry: close
+      stop_loss: "qixing['stop'] if qixing.get('stop') else low"
+      take_profit:
+        - "qixing['target'] if qixing.get('target') else close * 1.15"
+  - when: "qixing.get('phase') == 'flag'"
+    emit:
+      direction: watch
+      confidence: 0.45
+      horizon: short
+      rationale_hint: 旗面整理中：急涨后缩量小幅回调，等待放量突破旗面上沿
+      entry: close
+      stop_loss: "qixing['stop'] if qixing.get('stop') else low"
+      take_profit:
+        - "qixing['target'] if qixing.get('target') else close * 1.15"
+drawings:
+  - kind: trendline
+    from_structure: qixing_pole
+    label: 旗杆
+    style:
+      color: "#dc2626"
+  - kind: zone
+    from_structure: qixing_flag
+    label: 旗面
+    style:
+      color: "#f59e0b"
+llm:
+  system_hint: 旗形是中继形态：旗面回调不应超过旗杆涨幅一半且须缩量；突破旗面上沿需放量，等幅目标=旗面高点+旗杆幅度
+  fields: [narrative, risk]

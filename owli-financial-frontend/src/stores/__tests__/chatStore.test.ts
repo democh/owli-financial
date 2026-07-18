@@ -277,21 +277,6 @@ describe('chatStore', () => {
     })
   })
 
-  // ── reset_ok 事件 ──
-
-  describe('handleEvent - reset_ok', () => {
-    it('should clear all turns', () => {
-      const store = useChatStore.getState()
-      store.handleEvent({ type: 'content_delta', content: 'Some content' })
-      store.handleEvent({ type: 'reset_ok' })
-
-      const state = useChatStore.getState()
-      expect(state.turns).toHaveLength(0)
-      expect(state.currentTurnId).toBeNull()
-      expect(state.busy).toBe(false)
-    })
-  })
-
   // ── session 事件 ──
 
   describe('handleEvent - session events', () => {
@@ -387,8 +372,6 @@ describe('chatStore', () => {
       },
       { type: 'compress_result', compressed: false },
       { type: 'session_list', sessions: [] },
-      { type: 'browser_started', session_id: 'b1' },
-      { type: 'browser_closed' },
       { type: 'skill_updated', result: 'ok' },
     ]
 

@@ -6,7 +6,7 @@ interface EmptyStateProps {
   description?: string
 }
 
-export function EmptyState({ title = 'Harness Agent', description = '输入问题开始对话，或点击左侧菜单管理技能与记忆' }: EmptyStateProps) {
+export function EmptyState({ title = 'Harness Agent', description = '输入问题开始对话' }: EmptyStateProps) {
   return (
     <div className="flex flex-1 items-center justify-center p-8">
       <Card className="flex flex-col items-center gap-3 border-none bg-transparent p-8 text-center shadow-none">

@@ -39,10 +39,88 @@ export interface TalibFull {
 }
 
 export interface ChanlunResult {
-  pens?: Array<{ start_ts: number; end_ts: number; direction: string; high: number; low: number }>
-  centers?: Array<{ top: number; bottom: number; start_ts: number; end_ts: number; status: string; break_direction?: string; break_ts?: number }>
-  divergences?: Array<{ type: string; ts: number; price: number }>
+  pens?: Array<{ start_ts: number; end_ts: number; direction: string; high: number; low: number; start_price?: number; end_price?: number; macd_area?: number }>
+  centers?: Array<{ top: number; bottom: number; start_ts: number; end_ts: number; status: string; break_direction?: string; break_ts?: number; pen_count?: number; extended?: boolean }>
+  divergences?: Array<{ type: string; ts: number; price: number; area1?: number; area2?: number }>
   buy_points?: Array<{ type: string; ts: number; price: number; center_ref?: number }>
+  sell_points?: Array<{ type: string; ts: number; price: number; center_ref?: number }>
+  segments?: Array<{ direction: string; start_ts: number; end_ts: number; start_price: number; end_price: number; high?: number; low?: number }>
+  trend?: { direction?: 'up' | 'down' | 'range'; segment_direction?: string | null; relation_to_center?: string | null }
+}
+
+export interface TrendLineInfo {
+  p0: { ts: number; price: number }
+  p1: { ts: number; price: number }
+  extend?: { ts: number; price: number }
+  slope?: number
+  touches?: number
+  broken?: boolean
+}
+
+export interface TrendLinesResult {
+  uptrend?: TrendLineInfo | null
+  downtrend?: TrendLineInfo | null
+  channel?: {
+    direction?: 'up' | 'down'
+    upper?: { p0: { ts: number; price: number }; p1: { ts: number; price: number } }
+    lower?: { p0: { ts: number; price: number }; p1: { ts: number; price: number } }
+  } | null
+}
+
+export interface MeiKaierduResult {
+  phase?: 'none' | 'wave1' | 'pullback' | 'ignition'
+  wave1?: { start_ts: number; start_price: number; peak_ts: number; peak_price: number; gain: number; bars: number } | null
+  pullback?: { start_ts?: number; low_ts: number; low_price: number; retrace: number; avg_vol_ratio: number; ma20_held: boolean } | null
+  neckline?: number | null
+  trigger?: { ts: number; price: number; vol_ratio: number } | null
+  target?: number | null
+  score?: number
+}
+
+/** 战法形态通用输出（phase+stop+target+trigger 骨架，具体字段见各检测器文档） */
+export interface BattlePatternResult {
+  phase?: string
+  stop?: number | null
+  target?: number | null
+  trigger?: { ts: number; price: number; vol_ratio?: number } | null
+  // longhuitou
+  wave?: { start_ts: number; start_price: number; peak_ts: number; peak_price: number; gain: number } | null
+  pullback?: { low_ts: number; low_price: number; avg_vol_ratio: number } | null
+  ma_period?: number | null
+  ma_value?: number | null
+  // laoyatou
+  neck_ts?: number | null
+  head?: { low_ts: number; low_price: number; ma60_held: boolean } | null
+  ma60?: number | null
+  // vcp
+  contractions?: number[]
+  pivot?: number | null
+  pivot_ts?: number | null
+  vol_declining?: boolean
+  // liangzhu
+  pillar?: { ts: number; open: number; close: number; high: number; low: number; vol: number; vol_ratio?: number | null; half: number } | null
+  guard?: { bars: number; held: boolean; avg_vol_ratio: number } | null
+  // cuphandle
+  cup?: { left_ts: number; left_price: number; bottom_ts: number; bottom_price: number; right_ts: number; right_price: number; depth: number } | null
+  handle?: { low_ts: number; low_price: number; depth: number; avg_vol_ratio: number } | null
+  // qixing
+  pole?: { start_ts: number; start_price: number; peak_ts: number; peak_price: number; gain: number } | null
+  flag?: { high: number; low: number; low_ts: number; bars: number; avg_vol_ratio: number; pennant?: boolean } | null
+  // wyckoff
+  range?: { support: number; resistance: number; width: number; time_ratio: number } | null
+  spring?: { ts: number; low: number; recovered: boolean } | null
+}
+
+export interface HarmonicResult {
+  pattern?: 'gartley' | 'bat' | 'crab' | null
+  direction?: 'bull' | 'bear' | null
+  points?: { X: { ts: number; price: number }; A: { ts: number; price: number }; B: { ts: number; price: number }; C: { ts: number; price: number }; D: { ts: number; price: number } } | null
+  ratios?: { b_xa: number; d_xa: number; d_bc: number } | null
+  prz?: { low: number; high: number } | null
+  trigger?: { ts: number; price: number } | null
+  stop?: number | null
+  target1?: number | null
+  target2?: number | null
 }
 
 export interface Indicators {
@@ -68,6 +146,16 @@ export interface Indicators {
   mtf?: Record<string, { trend?: 'up' | 'down' | 'flat'; rsi?: number | null; ma?: Record<string, number | null> }>
   talib_full?: TalibFull
   chanlun?: ChanlunResult
+  trendlines?: TrendLinesResult
+  meikaierdu?: MeiKaierduResult
+  longhuitou?: BattlePatternResult
+  laoyatou?: BattlePatternResult
+  vcp?: BattlePatternResult
+  liangzhu?: BattlePatternResult
+  cuphandle?: BattlePatternResult
+  qixing?: BattlePatternResult
+  wyckoff?: BattlePatternResult
+  harmonic?: HarmonicResult
   donchian?: { upper: number; lower: number; mid: number }
   bandwidth?: { bandwidth: number; squeeze: boolean; threshold: number }
   divergence?: { type: string | null; price_low1: number; price_low2: number; rsi_low1: number; rsi_low2: number; ts1?: number; ts2?: number }
@@ -361,22 +449,25 @@ export const useMarketStore = create<MarketState>((set, get) => ({
       const indicators = (ev.indicators as Indicators) || {}
       const interpret = (ev.interpret as Interpret) || {}
       const levels = (ev.levels as Levels) || {}
+      const name = (ev.name as string) || ''
       set((s) => {
         let symbols = s.symbols
-        if (!symbols.find((x) => keyOf(x.symbol, x.period) === key)) {
+        const existingIdx = symbols.findIndex((x) => keyOf(x.symbol, x.period) === key)
+        if (existingIdx < 0) {
           symbols = [...symbols, {
-            symbol, market: (ev.market as string) || '', period,
+            symbol, market: (ev.market as string) || '', name, period,
             bars: newBars.length, updated_at: Date.now() / 1000,
           }]
+        } else {
+          // 已存在 tab：刷新 name/market/bars 计数/更新时间，保证 tab 标题与状态准确
+          symbols = symbols.map((x, i) => i === existingIdx
+            ? { ...x, name: name || x.name, market: (ev.market as string) || x.market, bars: newBars.length, updated_at: Date.now() / 1000 }
+            : x)
         }
-        // 如果当前 activeKey 的 symbol 标准化后与本事件一致，则同步到裸代码 key
-        let activeKey = s.activeKey
-        if (activeKey) {
-          const [curSym, curPer] = activeKey.split(':')
-          if (normalizeSymbol(curSym) === symbol && curPer === period) {
-            activeKey = key
-          }
-        }
+        // 联动：Agent 工具拉取行情后，自动切换到该标的 tab，
+        // 实现「问什么显示什么」（与 analysis_result 行为一致）。
+        // market_snapshot 仅由后端工具调用（get_kline/get_index_kline/
+        // fetch_history/analyze_symbol）触发，不会打断用户手动浏览。
         return {
           bars: { ...s.bars, [key]: newBars },
           indicators: { ...s.indicators, [key]: indicators },
@@ -385,9 +476,11 @@ export const useMarketStore = create<MarketState>((set, get) => ({
           source: { ...s.source, [key]: (ev.source as string) || s.source[key] || '' },
           lastFetchAt: { ...s.lastFetchAt, [key]: Date.now() / 1000 },
           symbols,
-          activeKey: activeKey || key,
+          activeKey: key,
         }
       })
+      // 同步 agentStore，供 LLM 上下文注入使用
+      useAgentStore.setState({ activeMarketKey: key })
       return
     }
     if (type === 'analysis_clear') {
@@ -420,11 +513,9 @@ export const useMarketStore = create<MarketState>((set, get) => ({
         if (!symbols.find((x) => keyOf(x.symbol, x.period) === key)) {
           symbols = [...symbols, { symbol, market: '', period, bars: 0, updated_at: Date.now() / 1000 }]
         }
-        // 若 activeKey 为空或不匹配，自动切换到当前分析标的
-        let activeKey = s.activeKey
-        if (!activeKey || (normalizeSymbol(activeKey.split(':')[0]) === symbol && activeKey.split(':')[1] === period)) {
-          activeKey = key
-        }
+        // Agent 产出分析结果时，自动切换到当前分析标的（统一为裸代码 key），
+        // 确保用户能立即看到刚落图的划线/标记/信号
+        const activeKey = key
         return {
           symbols,
           activeKey,
@@ -448,11 +539,12 @@ export const useMarketStore = create<MarketState>((set, get) => ({
       useAgentStore.setState({ activeMarketKey: get().activeKey })
       return
     }
-    // 基本面 / 宏观 / 研报结果：转发到 analysisStore（Agent 分析即时上屏）
-    if (type === 'fundamental_result' || type === 'macro_result' || type === 'research_result') {
+    // 基本面 / 宏观 / 研报 / 情绪分析结果：转发到 analysisStore（Agent 分析即时上屏）
+    if (type === 'fundamental_result' || type === 'macro_result' || type === 'research_result' || type === 'sentiment_result') {
       const group: AnalysisGroup = type === 'fundamental_result'
         ? 'fundamental'
-        : type === 'macro_result' ? 'macro' : 'research'
+        : type === 'macro_result' ? 'macro'
+        : type === 'research_result' ? 'research' : 'sentiment'
       const section = (ev.section as string) || ''
       if (!section) return
       const symbol = (ev.symbol as string) || null
@@ -484,6 +576,7 @@ export const useMarketStore = create<MarketState>((set, get) => ({
       const levels = (data.levels as Levels) || {}
       const source = (data.source as string) || ''
       const market = (data.market as string) || ''
+      const name = (data.name as string) || ''
       set((s) => {
         let symbols = s.symbols
         // 若输入 key 与 canonical key 不同，移除旧的非标准化条目
@@ -492,9 +585,9 @@ export const useMarketStore = create<MarketState>((set, get) => ({
         }
         const existingIdx = symbols.findIndex((x) => keyOf(x.symbol, x.period) === canonKey)
         if (existingIdx < 0) {
-          symbols = [...symbols, { symbol: canonSymbol, market, period, bars: newBars.length, updated_at: Date.now() / 1000 }]
+          symbols = [...symbols, { symbol: canonSymbol, market, name, period, bars: newBars.length, updated_at: Date.now() / 1000 }]
         } else {
-          symbols = symbols.map((x, i) => i === existingIdx ? { ...x, market: market || x.market, bars: newBars.length, updated_at: Date.now() / 1000 } : x)
+          symbols = symbols.map((x, i) => i === existingIdx ? { ...x, market: market || x.market, name: name || x.name, bars: newBars.length, updated_at: Date.now() / 1000 } : x)
         }
         // 联动 activeKey：若当前 activeKey 是输入 key 或为空，则更新为 canonical key
         let activeKey = s.activeKey

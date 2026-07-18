@@ -54,7 +54,7 @@ export function ChatArea() {
           <div className="empty-state">
             <div className="empty-icon"><Bot size={28} /></div>
             <div className="empty-title">Harness Agent</div>
-            <div className="empty-desc">输入问题开始对话，或点击左侧菜单管理技能与记忆</div>
+            <div className="empty-desc">输入问题开始对话</div>
           </div>
         )}
         {turns.map((turn, i) => {

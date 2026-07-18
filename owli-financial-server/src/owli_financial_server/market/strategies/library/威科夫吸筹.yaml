@@ -1,0 +1,41 @@
+name: 威科夫吸筹
+description: Wyckoff 简化版：交易区间吸筹 → Spring 假摔收回 → SOS 放量突破区间上沿
+timeframes: [1d]
+inputs:
+  min_confidence: 0.7
+signals:
+  - when: "wyckoff.get('phase') == 'sos'"
+    emit:
+      direction: long
+      confidence: 0.7
+      horizon: long
+      rationale_hint: 威科夫 SOS：吸筹区间放量突破上沿，主力拉升启动
+      entry: close
+      stop_loss: "wyckoff['stop'] if wyckoff.get('stop') else low"
+      take_profit:
+        - "wyckoff['target'] if wyckoff.get('target') else close * 1.2"
+  - when: "wyckoff.get('phase') == 'spring'"
+    emit:
+      direction: watch
+      confidence: 0.52
+      horizon: long
+      rationale_hint: 威科夫 Spring：假跌破区间支撑后收回，吸筹末端特征，等待 SOS 确认
+      entry: close
+      stop_loss: "wyckoff['stop'] if wyckoff.get('stop') else low"
+      take_profit:
+        - "wyckoff['target'] if wyckoff.get('target') else close * 1.2"
+drawings:
+  - kind: zone
+    from_structure: wyckoff_range
+    label: 吸筹区间
+    style:
+      color: "#0ea5e9"
+  - kind: hline
+    at: "wyckoff['stop'] if wyckoff.get('stop') else low"
+    label: Spring 止损
+    style:
+      color: "#2563eb"
+      dash: true
+llm:
+  system_hint: 威科夫核心看 Spring（假摔）后是否快速收回 + SOS 是否放量；区间越长突破后空间越大（等幅目标）
+  fields: [narrative, risk]

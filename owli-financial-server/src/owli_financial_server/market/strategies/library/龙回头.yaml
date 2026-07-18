@@ -1,0 +1,47 @@
+name: 龙回头
+description: 强势股首次缩量回踩 MA10/MA20 企稳收阳，回踩即介入（早于梅开二度的再启动确认）
+timeframes: [1d]
+inputs:
+  min_confidence: 0.68
+signals:
+  - when: "longhuitou.get('phase') == 'trigger'"
+    emit:
+      direction: long
+      confidence: 0.68
+      horizon: medium
+      rationale_hint: 龙回头：强势股首次缩量回踩均线企稳，趋势未坏，低吸介入
+      entry: close
+      stop_loss: "longhuitou['stop'] if longhuitou.get('stop') else low"
+      take_profit:
+        - "longhuitou['target'] if longhuitou.get('target') else close * 1.15"
+  - when: "longhuitou.get('phase') == 'setup'"
+    emit:
+      direction: watch
+      confidence: 0.45
+      horizon: medium
+      rationale_hint: 龙回头蓄势：强势股缩量回踩均线附近，等待企稳收阳确认
+      entry: close
+      stop_loss: "longhuitou['stop'] if longhuitou.get('stop') else low"
+      take_profit:
+        - "longhuitou['target'] if longhuitou.get('target') else close * 1.15"
+drawings:
+  - kind: trendline
+    from_structure: longhuitou_wave
+    label: 拉升段
+    style:
+      color: "#dc2626"
+  - kind: trendline
+    from_structure: longhuitou_pullback
+    label: 回踩段
+    style:
+      color: "#9333ea"
+      dash: true
+  - kind: hline
+    at: "longhuitou['stop'] if longhuitou.get('stop') else low"
+    label: 止损位
+    style:
+      color: "#2563eb"
+      dash: true
+llm:
+  system_hint: 龙回头是强势股首踩低吸战法，需确认大趋势未破坏、回踩缩量；若跌破均线止损位须离场
+  fields: [narrative, risk]

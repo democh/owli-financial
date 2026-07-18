@@ -5,7 +5,7 @@
  * 仅保留行情分析面板。
  */
 import { useRef, useEffect, useCallback, useState, lazy, Suspense, type ReactNode } from 'react'
-import { X, GripVertical, Maximize2, Minimize2, TrendingUp, FileBarChart, Globe, FileText } from 'lucide-react'
+import { X, GripVertical, Maximize2, Minimize2, TrendingUp, FileBarChart, Globe, FileText, Sparkles } from 'lucide-react'
 import { useUIStore } from '@/stores/uiStore'
 import { useAgentStore } from '@/stores/agentStore'
 
@@ -13,6 +13,7 @@ const MarketViewPanel = lazy(() => import('@/components/panel/MarketViewPanel').
 const FundamentalPanel = lazy(() => import('@/components/panel/AnalysisPanel').then(m => ({ default: m.FundamentalPanel })))
 const MacroPanel = lazy(() => import('@/components/panel/AnalysisPanel').then(m => ({ default: m.MacroPanel })))
 const ResearchPanel = lazy(() => import('@/components/panel/AnalysisPanel').then(m => ({ default: m.ResearchPanel })))
+const SentimentPanel = lazy(() => import('@/components/panel/SentimentPanel').then(m => ({ default: m.SentimentPanel })))
 
 function lazyView(node: ReactNode): ReactNode {
   return <Suspense fallback={<div className="panel-loading">加载中...</div>}>{node}</Suspense>
@@ -31,6 +32,12 @@ const PANEL_VIEWS: RightPanelViewDef[] = [
     label: '行情',
     icon: <TrendingUp size={14} />,
     render: () => lazyView(<MarketViewPanel />),
+  },
+  {
+    id: 'sentiment',
+    label: '情绪分析',
+    icon: <Sparkles size={14} />,
+    render: () => lazyView(<SentimentPanel />),
   },
   {
     id: 'fundamental',
@@ -64,6 +71,7 @@ export function RightPanel() {
   const fundamentalActive = useAgentStore((s) => s.fundamentalActive)
   const macroActive = useAgentStore((s) => s.macroActive)
   const researchActive = useAgentStore((s) => s.researchActive)
+  const sentimentActive = useAgentStore((s) => s.sentimentActive)
 
   const activeSessionId = useAgentStore((s) => s.activeSessionId)
 
@@ -73,6 +81,7 @@ export function RightPanel() {
   const prevFundamentalActive = useRef(false)
   const prevMacroActive = useRef(false)
   const prevResearchActive = useRef(false)
+  const prevSentimentActive = useRef(false)
 
   // 会话切换时重置视图类型
   useEffect(() => {
@@ -100,6 +109,10 @@ export function RightPanel() {
     if (researchActive && !prevResearchActive.current) openRightPanel('research')
     prevResearchActive.current = researchActive
   }, [researchActive, openRightPanel])
+  useEffect(() => {
+    if (sentimentActive && !prevSentimentActive.current) openRightPanel('sentiment')
+    prevSentimentActive.current = sentimentActive
+  }, [sentimentActive, openRightPanel])
 
   const handleDragStart = useCallback((e: React.MouseEvent) => {
     e.preventDefault()

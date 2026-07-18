@@ -24,6 +24,8 @@ from ...tool.registry import ToolRegistry
 from ...fundamental import register_fundamental_tools
 from ...macro import register_macro_tools
 from ...research import register_research_tools
+from ...news import register_news_tools
+from ...analysis import register_sentiment_tools
 
 logger = logging.getLogger(__name__)
 
@@ -35,11 +37,13 @@ def create_analysis_router(workspace: str) -> APIRouter:
         register_fundamental_tools(registry, workspace=workspace)
         register_macro_tools(registry, workspace=workspace)
         register_research_tools(registry, workspace=workspace)
+        register_news_tools(registry, workspace=workspace)
+        register_sentiment_tools(registry, workspace=workspace)
     except Exception as e:  # noqa: BLE001
         logger.warning(f"分析工具组注册失败: {e}")
 
     # 按组归类工具名，供前端发现与白名单校验
-    groups: dict[str, list[str]] = {"fundamental": [], "macro": [], "research": []}
+    groups: dict[str, list[str]] = {"fundamental": [], "macro": [], "research": [], "sentiment": []}
     try:
         from ...tool.intent_router import TOOL_GROUPS
         for grp in groups:
@@ -88,6 +92,10 @@ def create_analysis_router(workspace: str) -> APIRouter:
 
     @router.get("/api/analysis/research/{tool_name}")
     async def run_research(tool_name: str, request: Request) -> dict[str, Any]:
+        return await _run_get(tool_name, request)
+
+    @router.get("/api/analysis/sentiment/{tool_name}")
+    async def run_sentiment(tool_name: str, request: Request) -> dict[str, Any]:
         return await _run_get(tool_name, request)
 
     return router

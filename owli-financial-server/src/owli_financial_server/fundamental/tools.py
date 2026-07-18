@@ -180,7 +180,8 @@ class GetValuationTool(Tool):
     name = "get_valuation"
     description = (
         "获取个股估值指标（PE、PB、PEG、股息率、总市值/流通市值）的历史序列与最新快照，"
-        "并附带公司基础信息（所属行业、上市日期）。用于横向/纵向估值定位。数据源：akshare（东财）。"
+        "并附带公司基础信息（所属行业、上市日期）。用于横向/纵向估值定位。"
+        "数据源：akshare（东财）；个股基础信息缺失时自动降级 baostock。"
     )
     parameters = {
         "type": "object",
@@ -201,6 +202,9 @@ class GetValuationTool(Tool):
             info = {str(r.get("item")): r.get("value") for r in info_rows if "item" in r}
         except Exception as e:
             logger.info(f"individual_info 获取失败 {code}: {e}")
+        if not info:
+            # 东财限流/断连或返回空时，降级 baostock 基础信息（自带 30 天缓存）
+            info = self._fallback_info(symbol, code)
         try:
             series = ak.call(
                 "stock_value_em", category="fundamental",
@@ -212,6 +216,30 @@ class GetValuationTool(Tool):
             series = []
         latest = series[-1] if series else None
         return _ok(symbol, "valuation", {"info": info, "series": series, "latest": latest}, rows=len(series))
+
+    @staticmethod
+    def _fallback_info(symbol: str, code: str) -> dict[str, Any] | None:
+        """东财个股信息不可用时的 baostock 降级：行业/简称/上市时间。
+
+        字段名与东财 stock_individual_info_em 的 item 键对齐，前端渲染无差异；
+        标注"数据来源"便于面板展示与 Agent 来源标注。
+        """
+        try:
+            from ..market.providers.baostock_provider import BaostockProvider
+            fb = BaostockProvider().fetch_fundamentals(symbol)
+        except Exception as e:
+            logger.info(f"baostock 基础信息降级失败 {code}: {e}")
+            return None
+        if not fb or not fb.get("code_name"):
+            return None
+        info = {
+            "股票代码": fb.get("symbol") or code,
+            "股票简称": fb.get("code_name"),
+            "行业": fb.get("industry"),
+            "上市时间": fb.get("ipo_date"),
+            "数据来源": "baostock（东财接口暂不可用）",
+        }
+        return {k: v for k, v in info.items() if v not in ("", None)}
 
 
 class GetEarningsForecastTool(Tool):

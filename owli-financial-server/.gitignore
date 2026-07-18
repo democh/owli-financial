@@ -1,15 +1,15 @@
-# Backend-specific ignores
-*.pyc
+# Python
 __pycache__/
-dist/
+*.pyc
 *.egg-info/
-.env
-.venv/
-__pycache__/
-*.pyc
-.env
-dist/
 build/
-*.egg-info/
+dist/
+.venv/
 .uv/
+
+# Environment
+.env
+
+# Runtime data
 workspace/
+databases/

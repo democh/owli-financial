@@ -1,7 +1,7 @@
 import { Menu, Coins, Archive, Settings } from 'lucide-react'
 import { useAgentStore } from '@/stores/agentStore'
 import { useChatStore } from '@/stores/chatStore'
-import { useConnectionStore, resetChat, compressContext } from '@/stores/wsConnection'
+import { useConnectionStore, compressContext } from '@/stores/wsConnection'
 import { useUIStore } from '@/stores/uiStore'
 
 function formatTokens(n: number): string {
@@ -48,7 +48,6 @@ export function TopBar() {
 
       <span className={`status-dot ${statusClass}`} />
       <span className="status-text">{statusLabel}</span>
-      <button className="btn btn-sm" disabled={busy} onClick={resetChat}>重置</button>
       <button className="btn btn-ghost btn-icon btn-settings" onClick={toggleSettings} title="设置">
         <Settings size={15} />
       </button>

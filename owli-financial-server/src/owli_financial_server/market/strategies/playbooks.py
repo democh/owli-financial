@@ -15,10 +15,10 @@ from ..providers.base import detect_market, normalize_period
 PLAYBOOKS = {
     "smc": "SMC：绘制最近的 BOS / CHoCH / 供需区 / FVG",
     "levels": "关键位：主要支撑压力位横线 + 强度标记",
-    "trend": "趋势：MA20/MA60 均线通道 + 最近 swing 连线",
+    "trend": "趋势：MA20/MA60 均线 + 自动趋势线/通道（无结果回退 swing 连线）",
     "fib": "斐波那契：近段最近波段回撤 0.236/0.382/0.5/0.618/0.786",
     "patterns": "形态：标注近期 K 线形态（吞没/锤子/十字星等）",
-    "chanlun": "缠论：绘制中枢区间 + 一/二/三买点标记 + 近期笔段连线",
+    "chanlun": "缠论：绘制中枢区间 + 一/二/三买卖点标记 + 近期笔段连线 + 大级别线段",
 }
 
 # 多根 K 线形态集合（zone 高亮），其余为单根形态（marker 点标记）
@@ -146,34 +146,87 @@ def _trend_drawings(ctx, gid: str) -> list[dict[str, Any]]:
             "style": {"color": "#9333ea"},
             "groupId": gid,
         })
-    # 连接最近两个 swing 高低点
-    st = ctx.indicators.get("structure") or {}
-    highs = (st.get("swingHighs") or [])[-2:]
-    lows = (st.get("swingLows") or [])[-2:]
-    if len(highs) == 2:
+    # 趋势线自动识别结果（优先），无结果时回退 swing 连线
+    tls = ctx.indicators.get("trendlines") or {}
+    up = tls.get("uptrend")
+    down = tls.get("downtrend")
+    channel = tls.get("channel")
+    drew = False
+    if up:
+        end = up.get("extend") or up["p1"]
         out.append({
-            "id": _mk_id("th"),
+            "id": _mk_id("utl"),
             "kind": "trendline",
             "points": [
-                {"ts": int(highs[0]["ts"]), "price": float(highs[0]["price"])},
-                {"ts": int(highs[1]["ts"]), "price": float(highs[1]["price"])},
+                {"ts": int(up["p0"]["ts"]), "price": float(up["p0"]["price"])},
+                {"ts": int(end["ts"]), "price": float(end["price"])},
             ],
-            "label": "阻力趋势",
-            "style": {"color": "#dc2626"},
+            "label": f"上升趋势线·触点{up.get('touches', 2)}" + ("(已破)" if up.get("broken") else ""),
+            "style": {"color": "#16a34a", "dash": bool(up.get("broken")), "width": 2},
             "groupId": gid,
         })
-    if len(lows) == 2:
+        drew = True
+    if down:
+        end = down.get("extend") or down["p1"]
         out.append({
-            "id": _mk_id("tl"),
+            "id": _mk_id("dtl"),
             "kind": "trendline",
             "points": [
-                {"ts": int(lows[0]["ts"]), "price": float(lows[0]["price"])},
-                {"ts": int(lows[1]["ts"]), "price": float(lows[1]["price"])},
+                {"ts": int(down["p0"]["ts"]), "price": float(down["p0"]["price"])},
+                {"ts": int(end["ts"]), "price": float(end["price"])},
             ],
-            "label": "支撑趋势",
-            "style": {"color": "#16a34a"},
+            "label": f"下降趋势线·触点{down.get('touches', 2)}" + ("(已破)" if down.get("broken") else ""),
+            "style": {"color": "#dc2626", "dash": bool(down.get("broken")), "width": 2},
             "groupId": gid,
         })
+        drew = True
+    if channel:
+        # 通道以两条平行 trendline 表达（前端 priceChannelLine 只需2点，但双轨更直观）
+        for key, name in (("upper", "上轨"), ("lower", "下轨")):
+            seg = channel.get(key)
+            if not seg:
+                continue
+            out.append({
+                "id": _mk_id("chn"),
+                "kind": "trendline",
+                "points": [
+                    {"ts": int(seg["p0"]["ts"]), "price": float(seg["p0"]["price"])},
+                    {"ts": int(seg["p1"]["ts"]), "price": float(seg["p1"]["price"])},
+                ],
+                "label": f"通道{name}",
+                "style": {"color": "#d97706", "dash": True},
+                "groupId": gid,
+            })
+        drew = True
+    if not drew:
+        # 回退：连接最近两个 swing 高低点
+        st = ctx.indicators.get("structure") or {}
+        highs = (st.get("swingHighs") or [])[-2:]
+        lows = (st.get("swingLows") or [])[-2:]
+        if len(highs) == 2:
+            out.append({
+                "id": _mk_id("th"),
+                "kind": "trendline",
+                "points": [
+                    {"ts": int(highs[0]["ts"]), "price": float(highs[0]["price"])},
+                    {"ts": int(highs[1]["ts"]), "price": float(highs[1]["price"])},
+                ],
+                "label": "阻力趋势",
+                "style": {"color": "#dc2626"},
+                "groupId": gid,
+            })
+        if len(lows) == 2:
+            out.append({
+                "id": _mk_id("tl"),
+                "kind": "trendline",
+                "points": [
+                    {"ts": int(lows[0]["ts"]), "price": float(lows[0]["price"])},
+                    {"ts": int(lows[1]["ts"]), "price": float(lows[1]["price"])},
+                ],
+                "label": "支撑趋势",
+                "style": {"color": "#16a34a"},
+                "groupId": gid,
+            })
     return out
 
 
@@ -321,6 +374,22 @@ def _chanlun_drawings(ctx, gid: str) -> list[dict[str, Any]]:
             })
         except (KeyError, TypeError, ValueError):
             continue
+    # 卖点标记
+    _sp_label = {"first": "一卖", "second": "二卖", "third": "三卖"}
+    for sp in (chan.get("sell_points") or []):
+        try:
+            name = _sp_label.get(sp.get("type", ""), "卖点")
+            out.append({
+                "id": _mk_id("chansp"),
+                "kind": "annotation",
+                "points": [{"ts": int(sp["ts"]), "price": float(sp["price"])}],
+                "label": name,
+                "marker": "sell",
+                "style": {"color": "#dc2626"},
+                "groupId": gid,
+            })
+        except (KeyError, TypeError, ValueError):
+            continue
     # 近期笔连线（最近 6 笔）
     for p in (chan.get("pens") or [])[-6:]:
         try:
@@ -335,6 +404,23 @@ def _chanlun_drawings(ctx, gid: str) -> list[dict[str, Any]]:
                     {"ts": int(p["end_ts"]), "price": p1_price},
                 ],
                 "style": {"color": "#f59e0b" if up else "#6366f1", "width": 1},
+                "groupId": gid,
+            })
+        except (KeyError, TypeError, ValueError):
+            continue
+    # 大级别线段（最近 4 段，粗线）
+    for s in (chan.get("segments") or [])[-4:]:
+        try:
+            up = s.get("direction") == "up"
+            out.append({
+                "id": _mk_id("seg"),
+                "kind": "segment",
+                "points": [
+                    {"ts": int(s["start_ts"]), "price": float(s["start_price"])},
+                    {"ts": int(s["end_ts"]), "price": float(s["end_price"])},
+                ],
+                "label": "线段" + ("↑" if up else "↓"),
+                "style": {"color": "#b91c1c" if up else "#15803d", "width": 3},
                 "groupId": gid,
             })
         except (KeyError, TypeError, ValueError):

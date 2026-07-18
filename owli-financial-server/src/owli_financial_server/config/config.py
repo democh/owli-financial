@@ -27,7 +27,14 @@ class ModelConfig:
             prefix: 环境变量前缀，如 "BROWSER_" 会读取 BROWSER_LLM_API_KEY 等
         """
         def _get(key: str, default: str = "") -> str:
-            return os.getenv(f"{prefix}{key}", default) or os.getenv(key, default)
+            # 前缀变量优先；为空时回落到无前缀变量，再回落到 default。
+            # 注意不能用 `os.getenv(prefixed, default) or os.getenv(key, default)`：
+            # default 非空时 or 短路会导致永远读不到无前缀变量。
+            if prefix:
+                v = os.getenv(f"{prefix}{key}")
+                if v:
+                    return v
+            return os.getenv(key, default)
 
         def _opt_int(key: str) -> int | None:
             v = _get(key)
@@ -117,10 +124,7 @@ class Config:
     # 数据库配置
     sqlite_db_dir: str = "workspace/databases"
     db_allow_writes: bool = False
-    # 行情量化配置
-    market_default_provider: str = "baostock"
-    market_cache_ttl_min: int = 60
-    market_cache_ttl_day: int = 21600
+    # 行情量化配置（行情缓存 TTL 由 baostock_provider 内部尾部新鲜度策略管理）
     # akshare 结构化数据源（基本面/宏观/研报）配置
     akshare_enabled: bool = True
     fundamental_cache_ttl: int = 43200  # 财报/估值/股东（12h）
@@ -204,10 +208,6 @@ class Config:
             # 数据库
             sqlite_db_dir=os.getenv("SQLITE_DB_DIR", "workspace/databases"),
             db_allow_writes=_bool("DB_ALLOW_WRITES", False),
-            # 行情量化
-            market_default_provider=os.getenv("MARKET_DEFAULT_PROVIDER", "baostock"),
-            market_cache_ttl_min=int(os.getenv("MARKET_CACHE_TTL_MIN", "600")),
-            market_cache_ttl_day=int(os.getenv("MARKET_CACHE_TTL_DAY", "600")),
             # akshare 结构化数据源（默认统一 10 分钟 = 600s）
             akshare_enabled=_bool("AKSHARE_ENABLED", True),
             fundamental_cache_ttl=int(os.getenv("FUNDAMENTAL_CACHE_TTL", "600")),
@@ -281,9 +281,6 @@ class Config:
                 "db_allow_writes": self.db_allow_writes,
             },
             "market": {
-                "market_default_provider": self.market_default_provider,
-                "market_cache_ttl_min": self.market_cache_ttl_min,
-                "market_cache_ttl_day": self.market_cache_ttl_day,
                 "akshare_enabled": self.akshare_enabled,
                 "fundamental_cache_ttl": self.fundamental_cache_ttl,
                 "macro_cache_ttl": self.macro_cache_ttl,
@@ -363,10 +360,6 @@ class Config:
             # 数据库
             "SQLITE_DB_DIR": ("sqlite_db_dir", str),
             "DB_ALLOW_WRITES": ("db_allow_writes", _to_bool),
-            # 行情量化
-            "MARKET_DEFAULT_PROVIDER": ("market_default_provider", str),
-            "MARKET_CACHE_TTL_MIN": ("market_cache_ttl_min", int),
-            "MARKET_CACHE_TTL_DAY": ("market_cache_ttl_day", int),
             # akshare 结构化数据源
             "AKSHARE_ENABLED": ("akshare_enabled", _to_bool),
             "FUNDAMENTAL_CACHE_TTL": ("fundamental_cache_ttl", int),
@@ -379,9 +372,6 @@ class Config:
             "KROKI_URL": ("kroki_url", str),
         }
 
-        # 多模型配置：只写 env 不更新 dataclass 属性
-        _PASSTHROUGH: set[str] = set()
-
         # API key 单独处理：跳过掩码值（包含 •）和空值，仅在有真实新值时更新
         _API_KEYS = {
             "LLM_API_KEY",
@@ -393,13 +383,6 @@ class Config:
                 val_str = str(raw_val) if raw_val else ""
                 if not val_str or "•" in val_str:
                     continue  # 跳过空值和掩码值
-                _set(env_key, val_str)
-                updated.append(env_key)
-                continue
-
-            # 多模型配置：直接写 env
-            if env_key in _PASSTHROUGH:
-                val_str = str(raw_val) if raw_val is not None else ""
                 _set(env_key, val_str)
                 updated.append(env_key)
                 continue

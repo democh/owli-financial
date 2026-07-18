@@ -11072,48 +11072,6 @@
 .panel-resize-h:hover { background: hsl(var(--border)); }
 .panel-resize-h[data-state="dragging"] { background: hsl(var(--primary)); }
 
-/* ============ Code Focus Layout ============ */
-.code-focus-layout {
-  flex: 1;
-  overflow: hidden;
-  display: flex;
-}
-.code-focus-group { flex: 1; }
-.code-focus-center {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  overflow: hidden;
-}
-.code-focus-editor {
-  flex: 1;
-  overflow: hidden;
-  min-height: 0;
-}
-.code-focus-terminal-resizer {
-  height: 4px;
-  cursor: row-resize;
-  background: hsl(var(--border));
-  flex-shrink: 0;
-}
-.code-focus-terminal-resizer:hover { background: hsl(var(--primary)); }
-.code-focus-terminal {
-  flex-shrink: 0;
-  overflow: hidden;
-}
-.code-focus-chat {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  overflow: hidden;
-}
-.app-layout.code-mode .main-area,
-.app-layout.review-mode .main-area {
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
 /* ============ Terminal Pane ============ */
 .terminal-pane {
   display: flex;

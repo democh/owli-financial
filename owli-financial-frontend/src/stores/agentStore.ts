@@ -24,11 +24,13 @@ const FUNDAMENTAL_TOOLS = new Set([
 const MACRO_TOOLS = new Set([
   'get_macro_indicator', 'get_industry_data', 'get_sector_flow',
   'get_market_overview', 'get_economic_calendar',
+  'get_macro_news', 'get_industry_news',
 ])
 const RESEARCH_TOOLS = new Set([
   'get_research_reports', 'get_analyst_consensus', 'get_announcements',
-  'get_company_news', 'get_dragon_tiger',
+  'get_company_news', 'get_stock_news', 'get_dragon_tiger',
 ])
+const SENTIMENT_TOOLS = new Set(['analyze_sentiment'])
 
 /**
  * 对纯数据状态应用单个事件，返回需要更新的字段。
@@ -36,7 +38,7 @@ const RESEARCH_TOOLS = new Set([
  * 与 chatStore 的 applyEvent 对齐，确保实时与回放使用完全相同的逻辑。
  */
 function applyAgentEvent(
-  state: Pick<AgentState, 'planSteps' | 'marketActive' | 'fundamentalActive' | 'macroActive' | 'researchActive' | 'totalTokens' | 'tokenWarning' | 'model' | 'workspace' | 'tools' | 'skills'>,
+  state: Pick<AgentState, 'planSteps' | 'marketActive' | 'fundamentalActive' | 'macroActive' | 'researchActive' | 'sentimentActive' | 'totalTokens' | 'tokenWarning' | 'model' | 'workspace' | 'tools' | 'skills'>,
   ev: ServerEvent,
 ): Partial<AgentState> {
   switch (ev.type) {
@@ -90,11 +92,15 @@ function applyAgentEvent(
       if (FUNDAMENTAL_TOOLS.has(toolName)) return { fundamentalActive: true }
       if (MACRO_TOOLS.has(toolName)) return { macroActive: true }
       if (RESEARCH_TOOLS.has(toolName)) return { researchActive: true }
-      if (toolName.startsWith('get_kline') || toolName.startsWith('draw_') ||
+      if (SENTIMENT_TOOLS.has(toolName)) return { sentimentActive: true }
+      if (toolName.startsWith('get_kline') || toolName.startsWith('get_index_kline') ||
+          toolName.startsWith('draw_') ||
           toolName.startsWith('add_annotation') || toolName.startsWith('emit_signal') ||
           toolName.startsWith('run_strategy') || toolName.startsWith('fetch_history') ||
           toolName.startsWith('detect_') || toolName.startsWith('get_indicators') ||
-          toolName.startsWith('list_symbols') || toolName.startsWith('apply_playbook') ||
+          toolName.startsWith('list_symbols') || toolName.startsWith('list_indices') ||
+          toolName.startsWith('apply_drawing_playbook') ||
+          toolName.startsWith('annotate_patterns') || toolName.startsWith('clear_analysis') ||
           toolName.startsWith('analyze_symbol')) {
         return { marketActive: true }
       }
@@ -158,6 +164,7 @@ interface AgentState {
   fundamentalActive: boolean
   macroActive: boolean
   researchActive: boolean
+  sentimentActive: boolean
   activeMarketKey: string | null
   planSteps: PlanState | null
   // 会话
@@ -168,7 +175,7 @@ interface AgentState {
   reset: () => void
 }
 
-export const useAgentStore = create<AgentState>((set, get) => ({
+export const useAgentStore = create<AgentState>((set) => ({
   model: '',
   workspace: '',
   tools: [],
@@ -180,6 +187,7 @@ export const useAgentStore = create<AgentState>((set, get) => ({
   fundamentalActive: false,
   macroActive: false,
   researchActive: false,
+  sentimentActive: false,
   activeMarketKey: null,
   planSteps: null,
   // 会话
@@ -220,6 +228,7 @@ export const useAgentStore = create<AgentState>((set, get) => ({
           fundamentalActive: false,
           macroActive: false,
           researchActive: false,
+          sentimentActive: false,
           tokenWarning: null,
         })
         return
@@ -248,6 +257,7 @@ export const useAgentStore = create<AgentState>((set, get) => ({
       fundamentalActive: false,
       macroActive: false,
       researchActive: false,
+      sentimentActive: false,
       activeMarketKey: null,
       planSteps: null,
       activeSessionId: null,

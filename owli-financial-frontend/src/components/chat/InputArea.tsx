@@ -44,7 +44,7 @@ export function InputArea({ inputRef }: InputAreaProps) {
   const status = useConnectionStore((s) => s.status)
   const connected = status === 'connected'
 
-  // Bug-fix: 防止重复发送消息（React StrictMode 或快速点击）
+  // 防止重复发送（快速点击 / 双触发），由 try-finally 保证必定解锁
   const isSendingRef = useRef(false)
 
   const [showUpload, setShowUpload] = useState(false)
@@ -79,79 +79,75 @@ export function InputArea({ inputRef }: InputAreaProps) {
       stopAgent()
       return
     }
-    
-    // Bug-fix: 防止重复发送
+
+    // 防止重复发送（快速点击 / 双触发）
     if (isSendingRef.current) return
     isSendingRef.current = true
-    
-    const el = textareaRef.current
-    if (!el) {
-      isSendingRef.current = false
-      return
-    }
-    const text = el.value.trim()
-    if (!text || !connected) {
-      isSendingRef.current = false
-      return
-    }
-    // 将上传文件转换为 UploadedFileInfo 并随消息发送
-    const files: UploadedFileInfo[] | undefined = uploadedFiles.length > 0
-      ? uploadedFiles.map(f => ({
-          filename: f.filename,
-          path: f.path,
-          size: f.size,
-          type: f.type,
-          markdown: f.markdown,
-        }))
-      : undefined
 
-    // @文件引用：获取引用文件内容并附加到消息上下文
-    let finalText = text
+    try {
+      const el = textareaRef.current
+      if (!el) return
+      const text = el.value.trim()
+      if (!text || !connected) return
 
-    // 注入行情面板活跃标的上下文：当行情面板打开且有活跃标的时，
-    // 自动在消息前缀中标注当前查看的股票代码，供 Agent 参考。
-    const activeMarketKey = useAgentStore.getState().activeMarketKey
-    const rightPanelView = useUIStore.getState().rightPanelView
-    if (activeMarketKey && rightPanelView === 'market') {
-      const [sym, per] = activeMarketKey.split(':')
-      const symInfo = useMarketStore.getState().symbols.find(s =>
-        s.symbol === sym && s.period === per
-      )
-      const mkt = symInfo?.market || ''
-      finalText = `[当前行情面板活跃标的: ${mkt}${sym} ${per}]
+      // 将上传文件转换为 UploadedFileInfo 并随消息发送
+      const files: UploadedFileInfo[] | undefined = uploadedFiles.length > 0
+        ? uploadedFiles.map(f => ({
+            filename: f.filename,
+            path: f.path,
+            size: f.size,
+            type: f.type,
+            markdown: f.markdown,
+          }))
+        : undefined
+
+      // @文件引用：获取引用文件内容并附加到消息上下文
+      let finalText = text
+
+      // 注入行情面板活跃标的上下文：当行情面板打开且有活跃标的时，
+      // 自动在消息前缀中标注当前查看的股票代码，供 Agent 参考。
+      const activeMarketKey = useAgentStore.getState().activeMarketKey
+      const rightPanelView = useUIStore.getState().rightPanelView
+      if (activeMarketKey && rightPanelView === 'market') {
+        const [sym, per] = activeMarketKey.split(':')
+        const symInfo = useMarketStore.getState().symbols.find(s =>
+          s.symbol === sym && s.period === per
+        )
+        const mkt = symInfo?.market || ''
+        finalText = `[当前行情面板活跃标的: ${mkt}${sym} ${per}]
 ${finalText}`
-    }
+      }
 
-    if (mentionedFiles.length > 0) {
-      const fileContents: string[] = []
-      for (const file of mentionedFiles) {
-        try {
-          const res = await fetch(`${API_BASE}/api/file/read?path=${encodeURIComponent(file.path)}`)
-          if (res.ok) {
-            const data = await res.json()
-            const content = data.content || ''
-            const truncated = content.length > 5000 ? content.slice(0, 5000) + '\n... (内容过长，已截断)' : content
-            fileContents.push(`--- 引用文件: ${file.path} ---\n\n\`\`\`\n${truncated}\n\`\`\``)
+      if (mentionedFiles.length > 0) {
+        const fileContents: string[] = []
+        for (const file of mentionedFiles) {
+          try {
+            const res = await fetch(`${API_BASE}/api/file/read?path=${encodeURIComponent(file.path)}`)
+            if (res.ok) {
+              const data = await res.json()
+              const content = data.content || ''
+              const truncated = content.length > 5000 ? content.slice(0, 5000) + '\n... (内容过长，已截断)' : content
+              fileContents.push(`--- 引用文件: ${file.path} ---\n\n\`\`\`\n${truncated}\n\`\`\``)
+            }
+          } catch {
+            fileContents.push(`--- 引用文件: ${file.path} (读取失败) ---`)
           }
-        } catch {
-          fileContents.push(`--- 引用文件: ${file.path} (读取失败) ---`)
+        }
+        if (fileContents.length > 0) {
+          finalText = `${text}\n\n<file_context>\n${fileContents.join('\n\n')}\n</file_context>`
         }
       }
-      if (fileContents.length > 0) {
-        finalText = `${text}\n\n<file_context>\n${fileContents.join('\n\n')}\n</file_context>`
-      }
-    }
 
-    sendMessage(finalText, files)
-    el.value = ''
-    setUploadedFiles([])
-    setMentionedFiles([])
-    autoResize()
-    
-    // Bug-fix: 延迟重置标志，等待 busy 状态更新
-    setTimeout(() => {
+      sendMessage(finalText, files)
+      el.value = ''
+      setUploadedFiles([])
+      setMentionedFiles([])
+      autoResize()
+    } finally {
+      // sendMessage 内部的 sendUserTurn 会同步设置 busy=true，
+      // 因此无需延迟重置；try-finally 保证任何异常下都能解锁。
       isSendingRef.current = false
-    }, 500)
+    }
   }, [busy, connected, textareaRef, autoResize, uploadedFiles, mentionedFiles])
 
   // @文件引用：检测输入中的 @ 符号

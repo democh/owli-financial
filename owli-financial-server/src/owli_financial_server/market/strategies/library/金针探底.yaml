@@ -1,0 +1,32 @@
+name: 金针探底
+description: 长下影线（≥实体2倍）探至低位 + 收阳/近收阳确认，底部反转信号
+timeframes: [1d]
+inputs:
+  shadow_mult: 2.0
+signals:
+  - when: "(min(open, close) - low) >= shadow_mult * abs(close - open) and (min(open, close) - low) >= 2 * (high - max(open, close)) and close >= open * 0.995 and rsi is not None and rsi < 45"
+    emit:
+      direction: long
+      confidence: 0.6
+      horizon: short
+      rationale_hint: 金针探底：长下影探明底部承接，RSI 低位区反转概率高
+      entry: close
+      stop_loss: "low"
+      take_profit:
+        - "close + 2 * (close - low)"
+drawings:
+  - kind: hline
+    at: "low"
+    label: 金针低点
+    style:
+      color: "#16a34a"
+      dash: true
+  - kind: hline
+    at: "close + 2 * (close - low)"
+    label: 目标位
+    style:
+      color: "#dc2626"
+      dash: true
+llm:
+  system_hint: 金针探底须出现在调整末端或支撑位上，下影越长量能越大越可靠；若次日低开破下影半位则信号失效
+  fields: [narrative, risk]

@@ -17,13 +17,6 @@ node_modules/
 workspace/
 memories/
 
-# Tauri Desktop App
-owli-financial-desktop/src-tauri/target/
-owli-financial-desktop/src-tauri/binaries/
-owli-financial-desktop/src-tauri/frontend-dist/
-owli-financial-desktop/src-tauri/gen/
-*.spec
-
 # Editor / OS
 .DS_Store
 .idea/

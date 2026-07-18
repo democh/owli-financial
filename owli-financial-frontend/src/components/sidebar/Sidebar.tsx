@@ -1,57 +1,33 @@
-import { useState, useEffect } from 'react'
-import { X, Pencil, Plus, MessageSquare } from 'lucide-react'
+import { useState } from 'react'
+import { X, Pencil, MessageSquare } from 'lucide-react'
 import type { SessionSummary } from '@/lib/types'
 import { useAgentStore } from '@/stores/agentStore'
 import { useUIStore } from '@/stores/uiStore'
-import { refreshMemory, createSession, switchSession, deleteSession, renameSession } from '@/stores/wsConnection'
-
-type TabType = 'sessions' | 'memory'
+import { createSession, switchSession, deleteSession, renameSession } from '@/stores/wsConnection'
 
 export function Sidebar() {
   const open = useUIStore((s) => s.sidebarOpen)
   const toggleSidebar = useUIStore((s) => s.toggleSidebar)
-  const memoryResult = useAgentStore((s) => s.memoryResult)
   const sessions = useAgentStore((s) => s.sessions)
   const activeSessionId = useAgentStore((s) => s.activeSessionId)
-  const [tab, setTab] = useState<TabType>('sessions')
-
-  // 首次挂载时自动加载会话和记忆列表
-  useEffect(() => {
-    refreshMemory()
-  }, []) // eslint-disable-line react-hooks/exhaustive-deps
-
-  const switchTab = (t: TabType) => {
-    setTab(t)
-    if (t === 'memory') refreshMemory()
-  }
-
-  const tabTitle = tab === 'sessions' ? '会话' : '记忆'
 
   return (
     <div className={`sidebar${open ? '' : ' collapsed'}`}>
       <div className="sidebar-header">
-        <span className="sidebar-title">{tabTitle}</span>
+        <span className="sidebar-title">会话</span>
         <button className="sidebar-close-btn" onClick={toggleSidebar} title="关闭侧边栏">
           <X size={14} />
         </button>
       </div>
-      <div className="sidebar-tabs">
-        <div className={`sidebar-tab${tab === 'sessions' ? ' active' : ''}`} onClick={() => switchTab('sessions')}>会话</div>
-        <div className={`sidebar-tab${tab === 'memory' ? ' active' : ''}`} onClick={() => switchTab('memory')}>记忆</div>
-      </div>
       <div className="sidebar-content">
-        {tab === 'sessions' ? (
-          <SessionList
-            sessions={sessions}
-            activeSessionId={activeSessionId}
-            onSwitch={(id) => switchSession(id)}
-            onCreate={() => createSession()}
-            onDelete={(id) => deleteSession(id)}
-            onRename={(id, title) => renameSession(id, title)}
-          />
-        ) : (
-          <MemoryList memoryResult={memoryResult} />
-        )}
+        <SessionList
+          sessions={sessions}
+          activeSessionId={activeSessionId}
+          onSwitch={(id) => switchSession(id)}
+          onCreate={() => createSession()}
+          onDelete={(id) => deleteSession(id)}
+          onRename={(id, title) => renameSession(id, title)}
+        />
       </div>
     </div>
   )
@@ -59,7 +35,7 @@ export function Sidebar() {
 
 /** 会话列表 */
 function SessionList({
-  sessions, activeSessionId, onSwitch, onCreate, onDelete, onRename, compact,
+  sessions, activeSessionId, onSwitch, onCreate, onDelete, onRename,
 }: {
   sessions: SessionSummary[]
   activeSessionId: string | null
@@ -67,7 +43,6 @@ function SessionList({
   onCreate: () => void
   onDelete: (id: string) => void
   onRename: (id: string, title: string) => void
-  compact?: boolean
 }) {
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editTitle, setEditTitle] = useState('')
@@ -137,40 +112,4 @@ function formatRelativeTime(ts: number): string {
   return `${Math.floor(diff / 86400000)}天前`
 }
 
-function MemoryList({ memoryResult }: { memoryResult: string | null }) {
-  if (!memoryResult) {
-    return (
-      <div style={{ textAlign: 'center', padding: '16px 8px', color: 'hsl(var(--muted-foreground))', fontSize: 13 }}>
-        记忆列表加载中...
-      </div>
-    )
-  }
-  if (memoryResult.includes('(记忆库为空)')) {
-    return (
-      <div style={{ textAlign: 'center', color: 'hsl(var(--muted-foreground))', fontSize: 13, padding: '20px 8px' }}>
-        记忆库为空<br /><span style={{ fontSize: 11 }}>对话中让 Agent 记住信息</span>
-      </div>
-    )
-  }
-  const lines = memoryResult.split('\n').filter((l) => l.trim())
-  return (
-    <>
-      {lines.map((line, i) => {
-        const m = line.match(/^\s*-\s*\[(\w+)\]\s*(.+?)\s*\(keywords:\s*(.*?),\s*updated:\s*(.*?)\)\s*$/)
-        if (m) {
-          return (
-            <div className="memory-card" key={i}>
-              <div className="mem-title">{m[2]}</div>
-              <div className="mem-meta">[{m[1]}] {m[3]} · {m[4]}</div>
-            </div>
-          )
-        }
-        return (
-          <div className="memory-card" key={i}>
-            <div className="mem-title">{line}</div>
-          </div>
-        )
-      })}
-    </>
-  )
-}
+

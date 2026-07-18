@@ -257,7 +257,7 @@ def _parse_pptx(file_path: str) -> str:
 
 def _parse_pdf(file_path: str) -> str:
     """解析 PDF 文件为 Markdown。"""
-    from PyPDF2 import PdfReader
+    from pypdf import PdfReader
 
     reader = PdfReader(file_path)
     sections: list[str] = []

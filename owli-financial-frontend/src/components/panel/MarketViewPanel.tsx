@@ -261,7 +261,7 @@ export function MarketViewPanel() {
     return () => { cancelled = true; clearTimeout(timer) }
   }, [symbolInput, provider])
 
-  const applySymbol = (sym: string, mkt = '') => {
+  const applySymbol = (sym: string, mkt = '', stockName = '') => {
     const bareSym = normalizeSymbol(sym)
     const key = `${bareSym}:${period}`
     setActive(key)
@@ -270,6 +270,16 @@ export function MarketViewPanel() {
     setSymbolInput(market ? `${market}${bareSym}` : bareSym)
     setShowSearch(false)
     setSearchHighlight(false)
+    // 立即将 name 写入 symbols（不等 kline 响应）
+    if (stockName) {
+      useMarketStore.setState((s) => {
+        const existingIdx = s.symbols.findIndex((x) => `${x.symbol}:${x.period}` === key)
+        if (existingIdx < 0) {
+          return { symbols: [...s.symbols, { symbol: bareSym, market, name: stockName, period, bars: 0, updated_at: Date.now() / 1000 }] }
+        }
+        return { symbols: s.symbols.map((x, i) => i === existingIdx ? { ...x, name: stockName || x.name } : x) }
+      })
+    }
     fetchKline(bareSym, period, { adjust, provider: provider || undefined }).catch((e) => console.warn('fetchKline', e))
   }
 
@@ -310,6 +320,14 @@ export function MarketViewPanel() {
   const priceChange = lastPrice != null && prevClose != null ? lastPrice - prevClose : null
   const priceChangePct = priceChange != null && prevClose != null && prevClose !== 0 ? (priceChange / prevClose) * 100 : null
   const isUp = priceChange != null ? priceChange >= 0 : true
+
+  // 当前激活标的中文名（从 symbols 列表取；kline 响应会回写 name）
+  const activeSymbolName = useMemo(() => {
+    if (!activeKey) return ''
+    const [sym, p] = activeKey.split(':')
+    const info = symbols.find(s => s.symbol === sym && s.period === p)
+    return info?.name || ''
+  }, [activeKey, symbols])
 
   const latestSignal = signals && signals.length ? signals[0] : null
   const dirInfo = latestSignal ? DIR_MAP[latestSignal.direction] || DIR_MAP.neutral : null
@@ -672,14 +690,21 @@ export function MarketViewPanel() {
           {symbols.map((s) => {
             const k = `${s.symbol}:${s.period}`
             const isActive = k === activeKey
+            const tabTitle = s.name
+              ? `${s.market}${s.symbol} ${s.name} · ${s.period}`
+              : `${s.market}${s.symbol} · ${s.period}`
             return (
               <div
                 key={k}
                 className={`editor-tab ${isActive ? 'active' : ''}`}
                 onClick={() => setActive(k)}
-                title={`${s.market}${s.symbol} · ${s.period}`}
+                title={tabTitle}
               >
-                <span className="editor-tab-label" style={{ fontFamily: 'monospace' }}>{s.market}{s.symbol}<span style={{ opacity: 0.6, marginLeft: 2 }}>· {s.period}</span></span>
+                <span className="editor-tab-label" style={{ fontFamily: 'monospace' }}>
+                  {s.market}{s.symbol}
+                  {s.name && <span style={{ fontFamily: 'inherit', marginLeft: 4, opacity: 0.75, fontSize: 11 }}>{s.name}</span>}
+                  <span style={{ opacity: 0.6, marginLeft: 2 }}>· {s.period}</span>
+                </span>
                 <button
                   className="editor-tab-close"
                   onClick={(e) => { e.stopPropagation(); closeTab(k) }}
@@ -733,7 +758,7 @@ export function MarketViewPanel() {
                 searchResults.map((r) => (
                   <div key={`${r.market}:${r.symbol}`}
                     onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => applySymbol(r.symbol, r.market)}
+                    onClick={() => applySymbol(r.symbol, r.market, r.name)}
                     style={{ padding: '6px 10px', fontSize: 12, color: '#334155', cursor: 'pointer', borderBottom: '1px solid #f1f5f9', display: 'flex', alignItems: 'center', gap: 6 }}
                     onMouseEnter={(e) => (e.currentTarget.style.background = '#f1f5f9')}
                     onMouseLeave={(e) => (e.currentTarget.style.background = '#ffffff')}
@@ -751,6 +776,26 @@ export function MarketViewPanel() {
             </div>
           )}
         </div>
+
+        {/* 当前股票名称 */}
+        {activeSymbolName && (
+          <span
+            style={{
+              fontSize: 13,
+              fontWeight: 600,
+              color: '#1e293b',
+              padding: '4px 8px',
+              background: '#f1f5f9',
+              borderRadius: 6,
+              whiteSpace: 'nowrap',
+              flexShrink: 0,
+              letterSpacing: '0.02em',
+            }}
+            title={activeSymbolName}
+          >
+            {activeSymbolName}
+          </span>
+        )}
 
         {/* period 切换 */}
         <div style={{ display: 'flex', gap: 2, background: '#e2e8f0', borderRadius: 6, padding: 2 }}>
@@ -775,15 +820,14 @@ export function MarketViewPanel() {
           {ADJUSTS.map((a) => <option key={a.v} value={a.v}>{a.label}</option>)}
         </select>
 
-        {/* provider */}
-        {availableProviders.length > 0 && (
+        {/* provider（多数据源时才展示下拉，单源隐藏） */}
+        {availableProviders.length > 1 && (
           <select
             value={provider}
             onChange={(e) => applyProvider(e.target.value)}
             style={{ appearance: 'none', background: '#ffffff', color: '#1e293b', border: '1px solid #cbd5e1', borderRadius: 6, padding: '4px 20px 4px 8px', fontSize: 11, cursor: 'pointer', outline: 'none' }}
-            title="数据源（auto=自动路由）"
+            title="数据源"
           >
-            <option value="">auto</option>
             {availableProviders.map((p) => <option key={p} value={p}>{p}</option>)}
           </select>
         )}

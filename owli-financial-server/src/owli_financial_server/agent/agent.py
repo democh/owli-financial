@@ -40,7 +40,7 @@ from .turn_board import TurnBoard
 from .speculative import SpeculativeExecutor
 from ..prompts import build_group_guides
 from ..market import register_market_tools
-from .context import ContextManager, _estimate_tokens
+from .context import ContextManager, _estimate_tokens, PRIORITY_DISPOSABLE
 
 OnEvent = Callable[[dict[str, Any]], None]
 
@@ -81,6 +81,12 @@ class Agent:
         register_fundamental_tools(self.registry, on_event=self._emit, workspace=self.workspace)
         register_macro_tools(self.registry, on_event=self._emit, workspace=self.workspace)
         register_research_tools(self.registry, on_event=self._emit, workspace=self.workspace)
+        # 新闻资讯爬虫工具组（scrapling + httpx，东方财富/新浪财经多源聚合）
+        from ..news import register_news_tools
+        register_news_tools(self.registry, on_event=self._emit, workspace=self.workspace)
+        # 个股情绪分析编排工具组（跨维度情绪简报：资金面+量价+龙虎榜+新闻舆情）
+        from ..analysis import register_sentiment_tools
+        register_sentiment_tools(self.registry, on_event=self._emit, workspace=self.workspace)
 
         self.memory = MemoryStore(os.path.join(self.workspace, "memories"))
         register_memory_tools(self.registry, self.memory)
@@ -145,75 +151,13 @@ class Agent:
         if self._on_event:
             self._on_event(event)
         else:
-            self._print_event(event)
-
-    def _print_event(self, event: dict[str, Any]) -> None:
-        et = event["type"]
-        if et == "reasoning_delta":
-            if not getattr(self, "_streamed_any", False) or self._cur_kind != "reasoning":
-                if getattr(self, "_streamed_any", False):
-                    print()
-                print("[reasoning] ", end="", flush=True)
-                self._cur_kind = "reasoning"
-            print(event["content"], end="", flush=True)
-            self._streamed_any = True
-        elif et == "content_delta":
-            if not getattr(self, "_streamed_any", False) or self._cur_kind != "content":
-                if getattr(self, "_streamed_any", False):
-                    print()
-                print("agent> ", end="", flush=True)
-                self._cur_kind = "content"
-            print(event["content"], end="", flush=True)
-            self._streamed_any = True
-        elif et == "stream_end":
-            if getattr(self, "_streamed_any", False):
-                print()
-            self._streamed_any = False
-        elif et == "reasoning":
-            reasoning = event["content"]
-            preview = reasoning if len(reasoning) <= 300 else reasoning[:300] + "..."
-            print(f"[reasoning] {preview}")
-        elif et == "usage":
-            print(f"[usage] prompt={event['prompt_tokens']} completion={event['completion_tokens']} total={event['total_tokens']}")
-        elif et == "warning":
-            print(f"[warn] {event['content']}")
-        elif et == "tool_call":
-            print(f"[tool] {event['name']}({event['args']})")
-        elif et == "tool_result":
-            preview = event.get("preview", event["result"])
-            print(f"[result] {preview}")
-        elif et == "separator":
-            print("-" * 40)
-        elif et == "context_compressed":
-            before = event.get('before_messages', '?')
-            after = event.get('after_messages', '?')
-            saved = event.get('saved_tokens', 0)
-            has_summary = '摘要' if event.get('has_summary') else '截断'
-            print(f"[context] 已压缩: {before}→{after}条消息, 节省~{saved}tokens ({has_summary})")
-        elif et == "token_warning":
-            pct = event.get('usage_pct', 0)
-            print(f"[token] ⚠ 上下文已使用约 {pct}%，可手动压缩")
-        elif et == "plan_created":
-            steps = event.get("steps", [])
-            print(f"[plan] 生成执行计划 ({len(steps)} 步)")
-            for i, s in enumerate(steps, 1):
-                print(f"  STEP {i}: {s}")
-        elif et == "plan_update":
-            steps = event.get("steps", [])
-            completed = sum(1 for s in steps if s.get("status") == "completed")
-            print(f"[plan] 更新进度 ({completed}/{len(steps)} 完成)")
-        elif et == "done":
-            pass
-        elif et == "error":
-            print(f"[error] {event['content']}")
-        elif et == "file_ready":
-            size = event.get("size", 0)
-            size_str = (
-                f"{size / 1024 / 1024:.1f} MB" if size >= 1024 * 1024
-                else f"{size / 1024:.1f} KB" if size >= 1024
-                else f"{size} B"
-            )
-            print(f"[file] {event.get('filename', '')} ({size_str}) -> {event.get('path', '')}")
+            # CLI 模式：委托终端渲染器（惰性创建，状态封装在渲染器内）
+            renderer = getattr(self, "_cli_renderer", None)
+            if renderer is None:
+                from .cli_renderer import CliEventRenderer
+                renderer = CliEventRenderer()
+                self._cli_renderer = renderer
+            renderer.render(event)
 
     def run(self, user_input: str) -> str:
         """运行单轮对话：model -> tool_calls -> results -> model 循环。"""
@@ -255,7 +199,7 @@ class Agent:
                 break
             # P8: 不再在 iteration 头重复调 maybe_compress。
             # preflight_check 已基于带缓存的消息级 token 估算统一汇算，在超限时
-            # 自行触发 compress_context(force=True)，避免双通道重复压缩。
+            # 自行触发 compress_context()，避免双通道重复压缩。
             self.context.fold_old_tool_results()
             self.context.maybe_warn_token_usage()
             self.context.inject_guardrails(iteration)
@@ -344,40 +288,7 @@ class Agent:
 
             usage = resp.get("usage") or {}
             if usage:
-                self._total_tokens += usage.get("total_tokens", 0)
-                # 精细化追踪：prompt/completion/cached 分离
-                prompt_tokens = usage.get("prompt_tokens", 0)
-                completion_tokens = usage.get("completion_tokens", 0)
-                # DeepSeek 返回 prompt_cache_hit_tokens；OpenAI/Anthropic 可能返回 cache_read_input_tokens
-                cached_tokens = (
-                    usage.get("prompt_cache_hit_tokens", 0)
-                    or usage.get("cache_read_input_tokens", 0)
-                    or 0
-                )
-                self._usage_breakdown["prompt_tokens"] += prompt_tokens
-                self._usage_breakdown["completion_tokens"] += completion_tokens
-                self._usage_breakdown["cached_tokens"] += cached_tokens
-                self._usage_breakdown["total_tokens"] += usage.get("total_tokens", 0)
-                # 计算缓存命中率
-                cache_hit_ratio = round(cached_tokens / max(1, prompt_tokens), 2)
-                self._emit({
-                    "type": "usage",
-                    "prompt_tokens": prompt_tokens,
-                    "completion_tokens": completion_tokens,
-                    "total_tokens": usage.get("total_tokens", 0),
-                    "cached_tokens": cached_tokens,
-                    "cache_hit_ratio": cache_hit_ratio,
-                })
-                # 缓存命中率连续偏低时日志告警
-                if cached_tokens == 0 and prompt_tokens > 1000:
-                    self.context._consecutive_cache_misses += 1
-                    if self.context._consecutive_cache_misses >= 3:
-                        logger.warning(
-                            f"连续 {self.context._consecutive_cache_misses} 次 LLM 调用无缓存命中，"
-                            f"前缀稳定性可能存在问题"
-                        )
-                else:
-                    self.context._consecutive_cache_misses = 0
+                self._track_turn_usage(usage)
             else:
                 self._total_tokens += _estimate_tokens(msg.get("content") or "")
 
@@ -408,6 +319,7 @@ class Agent:
                 self.messages.append({
                     "role": "system",
                     "content": "## 输出截断提醒\n\n上一次回复因达到 max_tokens 上限被截断。请精简参数或拆分为多次调用后重试。",
+                    "_priority": PRIORITY_DISPOSABLE,
                 })
                 continue
 
@@ -429,7 +341,7 @@ class Agent:
             ]
             # 渐进式循环检测（成本感知，返回级别 0-3）
             # Level 2 连续跳过超过 2 次时，直接升级到 Level 3 强制终止
-            loop_level = self.context.is_looping(current_calls, turn_tokens=self._total_tokens)
+            loop_level = self.context.is_looping(current_calls, turn_tokens=self.context.current_context_tokens())
             if loop_level >= 2 and self._level2_skip_count >= 2:
                 loop_level = 3
             if loop_level >= 3:
@@ -459,7 +371,7 @@ class Agent:
                         "name": tc.get("function", {}).get("name", ""),
                         "content": json.dumps({"success": False, "detail": "操作已在循环检测中跳过，请获取最新状态后尝试不同方案"}),
                     })
-                self.messages.append({"role": "system", "content": f"## 循环检测警告\n\n{build_loop_warning_msg()}"})
+                self.messages.append({"role": "system", "content": f"## 循环检测警告\n\n{build_loop_warning_msg()}", "_priority": PRIORITY_DISPOSABLE})
                 # 恢复全量 schema 给 LLM 额外选项打破循环
                 self._active_groups = set(TOOL_GROUPS.keys())
                 active_tools = get_active_tool_names(self._active_groups)
@@ -478,6 +390,7 @@ class Agent:
                               "请先暂停，分析之前的失败原因，然后尝试完全不同的方法或工具。"
                               "如果同一方法已经失败多次，请考虑："
                               "\n1. 使用不同的工具\n2. 修改参数策略\n3. 跳过此步骤直接给出现有结果",
+                    "_priority": PRIORITY_DISPOSABLE,
                 })
             # Level 0: 模型已改变策略，重置连续跳过计数
             if loop_level == 0:
@@ -486,8 +399,7 @@ class Agent:
             if len(self._call_history) > self.config.loop_window:
                 self._call_history.pop(0)
 
-            hitl_calls, sequential_calls, parallel_calls = [], [], []
-            _SEQUENTIAL_TOOLS: set[str] = set()
+            hitl_calls, parallel_calls = [], []
             for tc in tool_calls:
                 fn = tc.get("function", {})
                 name = fn.get("name", "")
@@ -499,8 +411,6 @@ class Agent:
                 tc_parsed = {"tc": tc, "name": name, "args": args}
                 if self._needs_confirmation(name, args):
                     hitl_calls.append(tc_parsed)
-                elif name in _SEQUENTIAL_TOOLS:
-                    sequential_calls.append(tc_parsed)
                 else:
                     parallel_calls.append(tc_parsed)
 
@@ -522,7 +432,7 @@ class Agent:
                     self._user_rejected_last = True
                     self._emit({"type": "tool_result", "name": name, "result": result, "preview": result})
                     self.messages.append({"role": "tool", "tool_call_id": tc.get("id", ""), "name": name, "content": result})
-                    self.messages.append({"role": "system", "content": user_rejected_msg(name)})
+                    self.messages.append({"role": "system", "content": user_rejected_msg(name), "_priority": PRIORITY_DISPOSABLE})
                     continue
                 elif decision == "timeout":
                     result = confirmation_timeout_result(name)
@@ -530,11 +440,6 @@ class Agent:
                     self.messages.append({"role": "tool", "tool_call_id": tc.get("id", ""), "name": name, "content": result})
                     continue
                 self._execute_tool(tc, name, args)
-
-            for item in sequential_calls:
-                if self._stop_requested:
-                    break
-                self._execute_tool(item["tc"], item["name"], item["args"])
 
             if len(parallel_calls) > 1 and not self._stop_requested:
                 self._execute_tools_parallel(parallel_calls)
@@ -588,27 +493,7 @@ class Agent:
             msg = resp["choices"][0]["message"]
             usage = resp.get("usage") or {}
             if usage:
-                self._total_tokens += usage.get("total_tokens", 0)
-                prompt_tokens = usage.get("prompt_tokens", 0)
-                completion_tokens = usage.get("completion_tokens", 0)
-                cached_tokens = (
-                    usage.get("prompt_cache_hit_tokens", 0)
-                    or usage.get("cache_read_input_tokens", 0)
-                    or 0
-                )
-                self._usage_breakdown["prompt_tokens"] += prompt_tokens
-                self._usage_breakdown["completion_tokens"] += completion_tokens
-                self._usage_breakdown["cached_tokens"] += cached_tokens
-                self._usage_breakdown["total_tokens"] += usage.get("total_tokens", 0)
-                cache_hit_ratio = round(cached_tokens / max(1, prompt_tokens), 2)
-                self._emit({
-                    "type": "usage",
-                    "prompt_tokens": prompt_tokens,
-                    "completion_tokens": completion_tokens,
-                    "total_tokens": usage.get("total_tokens", 0),
-                    "cached_tokens": cached_tokens,
-                    "cache_hit_ratio": cache_hit_ratio,
-                })
+                self._track_turn_usage(usage)
             reply = (msg.get("content") or "").strip()
             if reply:
                 self.messages.append({"role": "assistant", "content": reply})
@@ -616,6 +501,35 @@ class Agent:
         except Exception as e:
             logging.getLogger(__name__).warning(f"强制总结调用失败: {e}")
         return "[已达到最大迭代次数，停止运行]"
+
+    def _track_turn_usage(self, usage: dict) -> None:
+        """累计单次 LLM 调用的 token 用量并发射 usage 事件。
+
+        精细化追踪 prompt/completion/cached 分离；缓存命中率连续偏低时
+        委托 ContextManager 记录并在阈值时日志告警（前缀稳定性信号）。
+        """
+        self._total_tokens += usage.get("total_tokens", 0)
+        prompt_tokens = usage.get("prompt_tokens", 0)
+        completion_tokens = usage.get("completion_tokens", 0)
+        # DeepSeek 返回 prompt_cache_hit_tokens；OpenAI/Anthropic 可能返回 cache_read_input_tokens
+        cached_tokens = (
+            usage.get("prompt_cache_hit_tokens", 0)
+            or usage.get("cache_read_input_tokens", 0)
+            or 0
+        )
+        self._usage_breakdown["prompt_tokens"] += prompt_tokens
+        self._usage_breakdown["completion_tokens"] += completion_tokens
+        self._usage_breakdown["cached_tokens"] += cached_tokens
+        self._usage_breakdown["total_tokens"] += usage.get("total_tokens", 0)
+        self._emit({
+            "type": "usage",
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": usage.get("total_tokens", 0),
+            "cached_tokens": cached_tokens,
+            "cache_hit_ratio": round(cached_tokens / max(1, prompt_tokens), 2),
+        })
+        self.context.note_cache_usage(cached_tokens, prompt_tokens)
 
     def _fill_missing_tool_results(self, tool_calls: list[dict]) -> None:
         responded_ids = set()
@@ -649,11 +563,10 @@ class Agent:
 
         self._emit({"type": "tool_call", "name": name, "args": args})
         set_workspace(self.workspace)
-        import time as _time
-        _start = _time.perf_counter()
+        _start = time.perf_counter()
         # 使用 execute_ex 获取结构化错误信息，用于 TurnBoard 洞察分类
         result, tool_error = self.registry.execute_ex(name, args or {})
-        _duration_ms = int((_time.perf_counter() - _start) * 1000)
+        _duration_ms = int((time.perf_counter() - _start) * 1000)
         preview = result if len(result) <= 200 else result[:200] + "..."
         self._emit({"type": "tool_result", "name": name, "result": result, "preview": preview})
         self._turn_tool_calls.append({"name": name, "args": args, "result": result})
@@ -830,9 +743,6 @@ class Agent:
         except Exception:
             pass
 
-    def _track_usage(self, resp: dict) -> None:
-        self.context.track_usage(resp)
-
     def _needs_confirmation(self, name: str, args: dict) -> bool:
         mode = self.config.hitl_mode
         if mode == "none":
@@ -905,7 +815,7 @@ class Agent:
 
 
     def compress_context(self) -> dict:
-        return self.context.compress_context(force=False)
+        return self.context.compress_context()
 
     def reset(self) -> None:
         if not self.messages or self.messages[0].get('role') != 'system':

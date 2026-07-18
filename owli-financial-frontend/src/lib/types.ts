@@ -4,7 +4,6 @@
 export type ClientMessage =
   | { type: 'message'; content: string; files?: UploadedFileInfo[] }
   | { type: 'stop' }
-  | { type: 'reset' }
   | { type: 'compress' }
   | { type: 'info' }
   | { type: 'skill_list' }
@@ -49,7 +48,6 @@ export type ServerEvent =
   | DoneEvent
   | ErrorEvent
   | FileReadyEvent
-  | ResetOkEvent
   | SkillListEvent
   | SkillUpdatedEvent
   | MemoryListResultEvent
@@ -71,10 +69,11 @@ export type ServerEvent =
   // 行情量化事件
   | MarketBarEvent
   | AnalysisResultEvent
-  // 分析结果事件（基本面/宏观/研报）
+  // 分析结果事件（基本面/宏观/研报/情绪分析）
   | FundamentalResultEvent
   | MacroResultEvent
   | ResearchResultEvent
+  | SentimentResultEvent
 
 // ── 行情量化事件 ──
 export interface MarketBarEvent {
@@ -132,14 +131,21 @@ export interface FundamentalResultEvent {
 
 export interface MacroResultEvent {
   type: 'macro_result'
-  section: string // indicator | industry | sector_flow | overview | calendar
+  section: string // indicator | industry | sector_flow | overview | calendar | macro_news | industry_news
   data?: unknown
 }
 
 export interface ResearchResultEvent {
   type: 'research_result'
   symbol: string
-  section: string // reports | consensus | announcements | news | dragon_tiger
+  section: string // reports | consensus | announcements | news | dragon_tiger | stock_news
+  data?: unknown
+}
+
+export interface SentimentResultEvent {
+  type: 'sentiment_result'
+  symbol: string
+  section: string // stock_sentiment
   data?: unknown
 }
 
@@ -263,10 +269,6 @@ export interface FileReadyEvent {
   filename: string
   size: number
   description?: string
-}
-
-export interface ResetOkEvent {
-  type: 'reset_ok'
 }
 
 export interface SkillListEvent {

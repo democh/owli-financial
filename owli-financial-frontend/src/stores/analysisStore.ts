@@ -27,7 +27,7 @@ function apiBase(): string {
 
 // ── 类型 ──
 
-export type AnalysisGroup = 'fundamental' | 'macro' | 'research'
+export type AnalysisGroup = 'fundamental' | 'macro' | 'research' | 'sentiment'
 
 export interface SectionEntry {
   section: string
@@ -43,6 +43,7 @@ interface AnalysisState {
   fundamental: SymbolSections
   macro: Record<string, SectionEntry>
   research: SymbolSections
+  sentiment: SymbolSections
   // 每组的加载状态：key = `${group}:${tool}`（宏观指标工具追加 :indicator）
   loading: Record<string, boolean>
   error: Record<string, string | null>
@@ -72,9 +73,10 @@ export const useAnalysisStore = create<AnalysisState>((set, get) => ({
   fundamental: {},
   macro: {},
   research: {},
+  sentiment: {},
   loading: {},
   error: {},
-  tools: { fundamental: [], macro: [], research: [] },
+  tools: { fundamental: [], macro: [], research: [], sentiment: [] },
   toolsLoaded: false,
 
   fetchTools: async () => {
@@ -89,6 +91,7 @@ export const useAnalysisStore = create<AnalysisState>((set, get) => ({
           fundamental: groups.fundamental || [],
           macro: groups.macro || [],
           research: groups.research || [],
+          sentiment: groups.sentiment || [],
         },
         toolsLoaded: true,
       })
@@ -131,10 +134,12 @@ export const useAnalysisStore = create<AnalysisState>((set, get) => ({
     }
     const key = normSymbolKey(symbol)
     set((s) => {
-      const bucket = group === 'fundamental' ? s.fundamental : s.research
+      const bucket = group === 'fundamental' ? s.fundamental : group === 'research' ? s.research : s.sentiment
       const prevSections = bucket[key] || {}
       const nextBucket: SymbolSections = { ...bucket, [key]: { ...prevSections, [section]: entry } }
-      return group === 'fundamental' ? { fundamental: nextBucket } : { research: nextBucket }
+      if (group === 'fundamental') return { fundamental: nextBucket }
+      if (group === 'research') return { research: nextBucket }
+      return { sentiment: nextBucket }
     })
   },
 
@@ -142,9 +147,11 @@ export const useAnalysisStore = create<AnalysisState>((set, get) => ({
     if (group === 'macro') { set({ macro: {} }); return }
     const key = normSymbolKey(symbol)
     set((s) => {
-      const bucket = group === 'fundamental' ? { ...s.fundamental } : { ...s.research }
+      const bucket = group === 'fundamental' ? { ...s.fundamental } : group === 'research' ? { ...s.research } : { ...s.sentiment }
       delete bucket[key]
-      return group === 'fundamental' ? { fundamental: bucket } : { research: bucket }
+      if (group === 'fundamental') return { fundamental: bucket }
+      if (group === 'research') return { research: bucket }
+      return { sentiment: bucket }
     })
   },
 }))

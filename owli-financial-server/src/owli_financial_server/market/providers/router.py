@@ -1,8 +1,7 @@
 """Provider router：按周期/标的/偏好路由到具体数据源，附带降级链。
 
-优先级默认（Baostock 优先，本地 SQLite 缓存毫秒级）：
-- 分钟级 (1m/5m/15m/30m/60m)：baostock（mysql 无分钟数据）
-- 日线以上 (1d/1w/1M)：baostock → mysql
+当前唯一内置数据源为 Baostock（开源库，本地 SQLite 缓存毫秒级），覆盖
+分钟级 (5m/15m/30m/60m) 与日线以上 (1d/1w/1M) 全周期。
 
 如果指定 ``prefer``，会把该 provider 排到最前；provider 抛错时按剩余优先级降级
 并 ``logger.warning``。未安装的 provider 在 ``available_providers`` 中被跳过。
@@ -21,20 +20,18 @@ from .base import (
     MarketDataProvider,
     ProviderError,
     SymbolMeta,
-    is_intraday,
     normalize_period,
 )
 
 logger = logging.getLogger(__name__)
 
 # 全局 socket 默认超时：防止 baostock 等在线数据源在网络不可达时无限挂起。
-# pymysql 已显式设置 connect_timeout/read_timeout，不受此默认值影响。
 # 15s 足够覆盖正常 HTTP/TCP 请求。
 if socket.getdefaulttimeout() is None:
     socket.setdefaulttimeout(15)
 
-# 失败 provider 的负缓存冷却时间（秒）：避免对不可达的 MySQL 主机反复发起
-# 阻塞 connect（connect_timeout=5s），导致事件循环或工作线程被反复钉死。
+# 失败 provider 的负缓存冷却时间（秒）：避免对不可达的数据源反复发起
+# 阻塞 connect，导致事件循环或工作线程被反复钉死。
 _FAILED_COOLDOWN = 30.0
 
 _INSTANCES: dict[str, MarketDataProvider] = {}
@@ -46,7 +43,7 @@ def _try_instantiate(name: str) -> MarketDataProvider | None:
     """按名字实例化 provider（懒加载 + 缓存 + 失败负缓存 + 未安装时静默返回 None）。
 
     失败负缓存：实例化失败时记录时间戳，在 ``_FAILED_COOLDOWN`` 秒内直接返回
-    None 而不重试，避免对不可达的 MySQL 等数据源反复发起阻塞连接。
+    None 而不重试，避免对不可达的数据源反复发起阻塞连接。
     """
     with _INSTANCES_LOCK:
         if name in _INSTANCES:
@@ -63,9 +60,6 @@ def _try_instantiate(name: str) -> MarketDataProvider | None:
             if name == "baostock":
                 from .baostock_provider import BaostockProvider
                 inst: MarketDataProvider = BaostockProvider()
-            elif name == "mysql":
-                from .mysql_provider import MysqlProvider
-                inst = MysqlProvider()
             else:
                 return None
             _INSTANCES[name] = inst
@@ -80,10 +74,13 @@ def _try_instantiate(name: str) -> MarketDataProvider | None:
             return None
 
 
+_KNOWN_PROVIDERS = ("baostock",)
+
+
 def available_providers() -> list[str]:
     """探测当前环境实际可用的 provider 名字。"""
     names: list[str] = []
-    for n in ("baostock", "mysql"):
+    for n in _KNOWN_PROVIDERS:
         if _try_instantiate(n) is not None:
             names.append(n)
     return names
@@ -92,17 +89,11 @@ def available_providers() -> list[str]:
 def _priority_chain(period: str, prefer: str | None) -> list[str]:
     """按周期给出 provider 优先级链，prefer 排在最前（去重）。
 
-    MySQL 优先：本地网络毫秒级，优先于所有在线数据源。
-    mysql 仅支持日线及以上，分钟线不加入降级链。
+    当前仅内置 baostock 单一数据源，覆盖分钟线与日线以上全周期；
+    链式结构保留以便未来接入新的开源数据源时平滑扩展。
     """
-    p = normalize_period(period)
-    if is_intraday(p):
-        # 分钟线：mysql 无分钟数据，仅 baostock
-        chain = ["baostock"]
-    else:
-        # 日线以上：baostock 优先（本地 SQLite 缓存毫秒级），mysql 作为补充
-        chain = ["baostock", "mysql"]
-    if prefer and prefer in {"baostock", "mysql"}:
+    chain = list(_KNOWN_PROVIDERS)
+    if prefer and prefer in _KNOWN_PROVIDERS:
         chain = [prefer] + [n for n in chain if n != prefer]
     return chain
 
@@ -122,8 +113,7 @@ def resolve_provider(
         if inst is not None:
             return inst
     raise ProviderError(
-        "所有数据源均不可用，请配置 trade_listener MySQL 连接，"
-        "或安装 baostock"
+        "行情数据源不可用，请安装 baostock（pip install baostock）"
     )
 
 
@@ -134,12 +124,15 @@ def fetch_bars(
     end: str | None = None,
     adjust: Adjust = "qfq",
     prefer: str | None = None,
+    market: str = "",
     **kwargs: Any,
 ) -> tuple[list[Bar], str]:
     """统一入口：按优先级链尝试拉取，返回 (bars, 命中 provider 名)。
 
     - 任一 provider 抛 ProviderError，logger.warning 并降级到下一个。
     - 全部失败时抛出最后一次异常。
+    - ``market`` 可显式指定市场（SH/SZ），用于指数等裸代码有歧义的场景；
+      provider 内部优先用该值而非 detect_market。
     """
     p = normalize_period(period)
     last_err: Exception | None = None
@@ -150,7 +143,10 @@ def fetch_bars(
         if p not in inst.supports_periods:
             continue
         try:
-            bars = inst.fetch_bars(symbol, period=p, start=start, end=end, adjust=adjust, **kwargs)
+            bars = inst.fetch_bars(
+                symbol, period=p, start=start, end=end,
+                adjust=adjust, market=market, **kwargs,
+            )
             if bars:
                 return bars, inst.provider_name
             logger.info(f"provider {name} 返回空 bars {symbol}:{p}")
@@ -169,16 +165,19 @@ def list_symbols(
     market: str = "",
     keyword: str = "",
     prefer: str | None = None,
+    type: str = "",
 ) -> list[SymbolMeta]:
-    """直接通过 provider 联网搜索标的代码（不经过本地 SQLite 缓存）。
+    """直接通过 provider 在线搜索标的代码（不经过本地 SQLite 缓存）。
 
     查询流程：
-    1. 按 chain 优先级（mysql → baostock）在线搜索
+    1. 按 chain 优先级在线搜索
     2. 有结果即返回，不再降级到下一个 provider
+
+    ``type`` 可按标的类型过滤（stock/index/etf），由各 provider 决定是否支持。
     """
     seen: set[str] = set()
     results: list[SymbolMeta] = []
-    chain = ["baostock", "mysql"]
+    chain = list(_KNOWN_PROVIDERS)
     if prefer and prefer in chain:
         chain = [prefer] + [n for n in chain if n != prefer]
     for name in chain:
@@ -186,7 +185,7 @@ def list_symbols(
         if inst is None:
             continue
         try:
-            for s in inst.list_symbols(market=market, keyword=keyword):
+            for s in inst.list_symbols(market=market, keyword=keyword, type=type):
                 key = f"{s.get('market', '')}:{s.get('symbol', '')}"
                 if key in seen:
                     continue

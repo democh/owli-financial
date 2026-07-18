@@ -1,0 +1,48 @@
+name: 梅开二度
+description: 第一波放量拉升 → 缩量回踩 → 放量再启动，经典二波战法
+timeframes: [1d]
+inputs:
+  ignite_vol_ratio: 1.5
+signals:
+  - when: "meikaierdu.get('phase') == 'ignition'"
+    emit:
+      direction: long
+      confidence: 0.72
+      horizon: medium
+      rationale_hint: 梅开二度：第一波拉升后缩量回踩充分，今日放量再启动，二波行情开启
+      entry: close
+      stop_loss: "meikaierdu['pullback']['low_price'] if meikaierdu.get('pullback') else low"
+      take_profit:
+        - "meikaierdu['target'] if meikaierdu.get('target') else close * 1.15"
+  - when: "meikaierdu.get('phase') == 'pullback' and bool(meikaierdu.get('pullback')) and meikaierdu['pullback'].get('ma20_held')"
+    emit:
+      direction: watch
+      confidence: 0.5
+      horizon: medium
+      rationale_hint: 梅开二度蓄势中：第一波后缩量回踩守住MA20，等待放量启动信号
+      entry: close
+      stop_loss: "meikaierdu['pullback']['low_price'] if meikaierdu.get('pullback') else low"
+      take_profit:
+        - "meikaierdu['neckline'] if meikaierdu.get('neckline') else close * 1.1"
+drawings:
+  - kind: trendline
+    from_structure: meikaierdu_wave1
+    label: 第一波拉升
+    style:
+      color: "#f59e0b"
+      width: 2
+  - kind: hline
+    at: "meikaierdu['neckline'] if meikaierdu.get('neckline') else high"
+    label: 颈线（前高）
+    style:
+      color: "#dc2626"
+      dash: true
+  - kind: zone
+    from_structure: meikaierdu_pullback
+    label: 缩量回踩区
+    style:
+      color: "#16a34a"
+      fill: "#16a34a20"
+llm:
+  system_hint: 用梅开二度战法解释第一波强度、回踩质量（缩量程度/回撤深度/MA20守住）与启动量能，评估二波空间与失败风险
+  fields: [narrative, risk, score_detail]

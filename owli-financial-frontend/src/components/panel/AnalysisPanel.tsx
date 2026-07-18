@@ -39,6 +39,8 @@ const MACRO_SECTIONS: SectionDef[] = [
   { tool: 'get_industry_data', label: '行业排行', section: 'industry_rank' },
   { tool: 'get_sector_flow', label: '板块资金', section: 'sector_flow' },
   { tool: 'get_economic_calendar', label: '财经日历', section: 'economic_calendar' },
+  { tool: 'get_macro_news', label: '宏观新闻', section: 'macro_news' },
+  { tool: 'get_industry_news', label: '行业新闻', section: 'industry_news' },
 ]
 
 const RESEARCH_SECTIONS: SectionDef[] = [
@@ -46,6 +48,7 @@ const RESEARCH_SECTIONS: SectionDef[] = [
   { tool: 'get_analyst_consensus', label: '一致预期', section: 'analyst_consensus' },
   { tool: 'get_announcements', label: '公告', section: 'announcements' },
   { tool: 'get_company_news', label: '新闻', section: 'company_news' },
+  { tool: 'get_stock_news', label: '个股新闻', section: 'stock_news' },
   { tool: 'get_dragon_tiger', label: '龙虎榜', section: 'dragon_tiger' },
 ]
 

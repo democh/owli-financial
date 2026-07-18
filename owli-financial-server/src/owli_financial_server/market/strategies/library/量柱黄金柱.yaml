@@ -1,0 +1,41 @@
+name: 量柱黄金柱
+description: 量学战法：倍量阳柱后三日缩量守住实体半位成黄金柱，回踩不破柱顶企稳为买点
+timeframes: [1d]
+inputs:
+  min_confidence: 0.65
+signals:
+  - when: "liangzhu.get('phase') == 'trigger'"
+    emit:
+      direction: long
+      confidence: 0.65
+      horizon: medium
+      rationale_hint: 黄金柱成立且回踩柱顶企稳，量柱支撑有效，低吸介入
+      entry: close
+      stop_loss: "liangzhu['stop'] if liangzhu.get('stop') else low"
+      take_profit:
+        - "liangzhu['target'] if liangzhu.get('target') else close * 1.12"
+  - when: "liangzhu.get('phase') == 'golden'"
+    emit:
+      direction: watch
+      confidence: 0.4
+      horizon: medium
+      rationale_hint: 黄金柱确认：倍量柱后三日缩量守半位，等待回踩柱顶企稳
+      entry: close
+      stop_loss: "liangzhu['stop'] if liangzhu.get('stop') else low"
+      take_profit:
+        - "liangzhu['target'] if liangzhu.get('target') else close * 1.12"
+drawings:
+  - kind: zone
+    from_structure: liangzhu_pillar
+    label: 黄金柱区间
+    style:
+      color: "#f59e0b"
+  - kind: hline
+    at: "liangzhu['stop'] if liangzhu.get('stop') else low"
+    label: 柱体半位止损
+    style:
+      color: "#2563eb"
+      dash: true
+llm:
+  system_hint: 黄金柱以倍量柱实体半位为生命线；回踩不破柱顶说明承接有力，跌破半位形态作废
+  fields: [narrative, risk]

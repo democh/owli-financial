@@ -85,7 +85,7 @@ class SymbolContext:
         try:
             bars, name = fetch_bars(
                 self.symbol, period=self.period, start=start, end=end,
-                adjust=self.adjust, prefer=provider,
+                adjust=self.adjust, prefer=provider, market=self.market,
             )
         except ProviderError as e:
             logger.warning(f"SymbolContext.refresh 失败 {self.symbol}:{self.period}: {e}")

@@ -1,0 +1,32 @@
+name: 芙蓉出水
+description: 一根放量中阳线同时上穿 MA5/MA10/MA20 三线，均线粘合后的方向选择
+timeframes: [1d]
+inputs:
+  vol_ratio_min: 1.5
+  body_min: 0.03
+signals:
+  - when: "vol_ratio >= vol_ratio_min and (close - open) / open >= body_min and close > ma[5] and close > ma[10] and close > ma[20] and low <= ma[20] and prev_close <= max(ma[5], ma[10], ma[20]) * 1.03"
+    emit:
+      direction: long
+      confidence: 0.62
+      horizon: medium
+      rationale_hint: 芙蓉出水：放量中阳一穿三线，均线粘合区向上突破
+      entry: close
+      stop_loss: "min(open, low)"
+      take_profit:
+        - "close * 1.12"
+drawings:
+  - kind: hline
+    at: "ma[20]"
+    label: MA20
+    style:
+      color: "#2563eb"
+  - kind: hline
+    at: "min(open, low)"
+    label: 止损位
+    style:
+      color: "#dc2626"
+      dash: true
+llm:
+  system_hint: 芙蓉出水要求均线先粘合（三线间距小），放量中阳穿越才有效；孤阳穿线后三日不破 MA20 才算确认
+  fields: [narrative, risk]

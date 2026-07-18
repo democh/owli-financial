@@ -359,7 +359,7 @@ function applyEvent(
     return { turns, currentTurnId: null, busy: false, historyLoaded: true }
   }
 
-  if (et === 'reset_ok' || et === 'session_created') {
+  if (et === 'session_created') {
     return { turns: [], currentTurnId: null, busy: false }
   }
 

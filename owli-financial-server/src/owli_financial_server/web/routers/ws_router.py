@@ -248,19 +248,6 @@ def create_ws_router(cfg: Config, workspace: str, shared_skills: SkillManager) -
                     last_pong = time.time()
                     continue
 
-                if msg_type == "reset":
-                    if agent_task and not agent_task.done():
-                        await ws.send_text(json.dumps(
-                            {"type": "error", "content": "Agent 正在处理中，无法重置"},
-                            ensure_ascii=False,
-                        ))
-                        continue
-                    agent.reset()
-                    await ws.send_text(json.dumps(
-                        {"type": "reset_ok"}, ensure_ascii=False
-                    ))
-                    continue
-
                 if msg_type == "stop":
                     if agent_task and not agent_task.done():
                         agent.stop()

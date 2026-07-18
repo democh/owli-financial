@@ -5,15 +5,32 @@ Baostock 主要用作日线以上历史与除权因子的补充数据源。分�
 懒加载并在解释器退出时清理，避免每次调用握手成本。
 
 本地持久化策略（market.db / baostock_bars 表）：
-    fetch_bars 先查 SQLite 本地缓存，命中则直接返回，不触发 baostock API；
-    未命中或仅缺尾部时才调用 API 拉取缺失区间，结果写回 SQLite 持久化，
-    避免对同一历史区间重复调用接口。
+    fetch_bars 先查 SQLite 本地缓存；对指向过去的历史请求，命中即权威返回，
+    不触发 baostock API。对“要最新”的请求（end 缺省或指向今天）额外引入尾部
+    新鲜度 TTL：TTL 内刚拉过才信任缓存，超过 TTL 则强制补拉尾部，以刷新当日
+    在盘/盘后仍在变动的活动 K 线并补上新交易日；缺头/缺尾时仅拉取缺失区间。
+    结果写回 SQLite（INSERT OR REPLACE），避免对同一历史区间重复调用接口。
+    分钟线滚动保留 _INTRADAY_RETENTION_DAYS 天（默认 90，24h 节流清理），
+    过期 meta 条目读取时惰性删除，日/周/月线永久保留供回测。
+    qfq 复权漂移修正：除权后历史 qfq 价被重算，锚点 bar 价格偏差超阈值
+    （_QFQ_DRIFT_TOLERANCE，默认 0.1%）时全量重拉并先清后写，保证
+    缓存中的前复权历史始终与数据源一致。
+
+API 限制适配（baostock 官方：单账号日限 50000 次数据接口调用、禁止并发）：
+    并发：全部 _bs.* 调用收敛在类级 _session_lock（RLock）内，进程内严格串行。
+    配额：每次 query_* 前经 _consume_quota 原子计数（持久化于
+    baostock_meta(category='quota', key=日期)，跨重启不丢、按自然日重置、
+    按接口拆分统计）。默认配额 _DAILY_QUOTA=45000（留 5000 buffer 防同账号
+    多端共用，BAOSTOCK_DAILY_QUOTA 可调），80% 水位告警；超限抛
+    ProviderError，自动落入既有兜底路径（fetch_bars 返回陈旧缓存、
+    meta 类接口返回空），不阻塞分析流程。login/logout 不计入数据接口配额。
 
 数据流：
     fetch_bars(symbol, period, start, end, adjust)
       → _BaostockCache.query()           # SQLite 本地查询
-      → 全命中 → 直接返回缓存
-      → 未命中/部分命中 → baostock API     # 仅拉取缺失区间
+      → 历史请求全命中 → 直接返回缓存
+      → 最新请求：尾部 TTL 内 → 直接返回缓存
+      → 未命中/部分命中/尾部过期 → baostock API   # 仅拉取缺失/尾部区间
       → _BaostockCache.upsert()           # 持久化到 SQLite
       → 返回合并后数据
 """
@@ -75,9 +92,45 @@ _BAN_COOLDOWN = float(
     os.environ.get("BAOSTOCK_BAN_COOLDOWN", str(24 * 3600))
 )
 
+# 尾部“新鲜度”TTL：对于想要最新数据的请求，即便缓存尾部已落在容差窗口内，
+# 也仅在 TTL 内信任缓存；超过 TTL 则强制补拉尾部，以刷新当日在盘/盘后仍在
+# 变动的活动 K 线，并及时补上新出现的交易日。可经环境变量覆盖。
+#   分钟线默认 60s；日/周/月线默认 300s（盘中约 5 分钟刷新一次尾部）。
+_TAIL_FRESH_TTL_INTRADAY = float(
+    os.environ.get("BAOSTOCK_TAIL_TTL_INTRADAY", "60")
+)
+_TAIL_FRESH_TTL_DAILY = float(
+    os.environ.get("BAOSTOCK_TAIL_TTL_DAILY", "300")
+)
+
+# 分钟线本地滚动保留天数：超出后自动清理（日/周/月线永久保留供回测）。
+_INTRADAY_RETENTION_DAYS = int(
+    os.environ.get("BAOSTOCK_INTRADAY_RETENTION_DAYS", "90")
+)
+# 同一 (symbol, period, adjust) 键的清理节流间隔（秒）
+_PRUNE_INTERVAL = 24 * 3600
+
+# qfq 前复权漂移判定阈值：除权除息后 baostock 会重算全部历史 qfq 价格，
+# 增量补拉无法修正缓存中的旧历史 bar。锚点 bar（缓存尾部已收线的 K 线）
+# 在新拉数据中的 close 偏差超过该比例即判定漂移，触发全量重拉。
+# 0.1% 远低于最小分红/送转造成的复权因子变化，且高于行情源自身噪声。
+_QFQ_DRIFT_TOLERANCE = float(
+    os.environ.get("BAOSTOCK_QFQ_DRIFT_TOLERANCE", "0.001")
+)
+
+# 日调用配额：baostock 官方限制 50000 次/账号/天（数据接口）。默认预留
+# 5000 buffer——同一账号可能在其他进程/机器共用，本地计数偏低时不至于
+# 触线被封。可用 BAOSTOCK_DAILY_QUOTA 覆盖（调回 50000 即满血）。
+_DAILY_QUOTA = int(os.environ.get("BAOSTOCK_DAILY_QUOTA", "45000"))
+# 配额预警水位：当日用量首次达到该比例时输出一次 warning。
+_QUOTA_WARN_RATIO = 0.8
+
 
 # ── SQLite 持久化缓存 ──
 
+# 注意：baostock_bars 的查询索引由 PRIMARY KEY (symbol, period, adjust, ts)
+# 自动覆盖，无需额外二级索引（历史上的 idx_bs_bars_lookup 与 PK 完全重复，
+# 建表时通过 DROP INDEX IF EXISTS 迁移清理）。
 _CREATE_BARS_SQL = """\
 CREATE TABLE IF NOT EXISTS baostock_bars (
     symbol    TEXT NOT NULL,
@@ -93,11 +146,6 @@ CREATE TABLE IF NOT EXISTS baostock_bars (
     PRIMARY KEY (symbol, period, adjust, ts)
 )
 """
-
-_CREATE_BARS_INDEX_SQL = [
-    "CREATE INDEX IF NOT EXISTS idx_bs_bars_lookup "
-    "ON baostock_bars(symbol, period, adjust, ts)",
-]
 
 # ── 通用键值缓存表：基本面 / 分红 / 季频财务 / 交易日历等 ──
 
@@ -153,39 +201,44 @@ class _BaostockCache:
 
     复用 ``market.db``，新增 ``baostock_bars`` 表存储全部历史 K 线。
     所有查询以 (symbol, period, adjust, ts) 为复合键，支持区间查询与批量 upsert。
-    线程安全（内部 Lock 串行化 SQLite 读写）。
+    线程安全：单连接复用 + Lock 串行化读写，避免每次操作重复建连。
     """
 
     def __init__(self, db_path: str) -> None:
         self._db_path = db_path
         self._lock = Lock()
+        self._conn: sqlite3.Connection | None = None
         self._init_db()
 
     def _init_db(self) -> None:
         try:
             os.makedirs(os.path.dirname(self._db_path), exist_ok=True)
-            conn = sqlite3.connect(self._db_path)
-            try:
-                conn.execute("PRAGMA journal_mode=WAL")
-                conn.execute("PRAGMA encoding='UTF-8'")
-                conn.execute(_CREATE_BARS_SQL)
-                conn.execute(_CREATE_META_SQL)
-                conn.execute(_CREATE_STOCKS_SQL)
-                for sql in _CREATE_BARS_INDEX_SQL:
-                    conn.execute(sql)
-                for sql in _CREATE_STOCKS_INDEX_SQL:
-                    conn.execute(sql)
-                conn.commit()
-            finally:
-                conn.close()
+            # 单连接复用：check_same_thread=False，由 self._lock 保证串行访问。
+            conn = sqlite3.connect(self._db_path, check_same_thread=False)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=WAL")
+            # WAL 模式下 synchronous=NORMAL 是安全点：显著降低 fsync 开销，
+            # 掉电最多丢最近一个检查点内的事务，缓存场景可接受。
+            conn.execute("PRAGMA synchronous=NORMAL")
+            # 与 store.py（同库）并发写时等待而非立即报 database is locked。
+            conn.execute("PRAGMA busy_timeout=5000")
+            conn.execute(_CREATE_BARS_SQL)
+            conn.execute(_CREATE_META_SQL)
+            conn.execute(_CREATE_STOCKS_SQL)
+            # 迁移：清理与 PRIMARY KEY 完全重复的历史冗余索引
+            conn.execute("DROP INDEX IF EXISTS idx_bs_bars_lookup")
+            for sql in _CREATE_STOCKS_INDEX_SQL:
+                conn.execute(sql)
+            conn.commit()
+            self._conn = conn
             logger.info(f"BaostockCache 表已就绪: {self._db_path}")
         except Exception as e:  # pragma: no cover
             logger.warning(f"BaostockCache 初始化失败: {e}")
 
     def _get_conn(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self._db_path)
-        conn.row_factory = sqlite3.Row
-        return conn
+        if self._conn is None:
+            raise ProviderError("BaostockCache 未初始化成功")
+        return self._conn
 
     # ── 查询 ──
 
@@ -196,17 +249,13 @@ class _BaostockCache:
         """查询本地缓存的 K 线数据，按 ts 升序返回。"""
         try:
             with self._lock:
-                conn = self._get_conn()
-                try:
-                    rows = conn.execute(
-                        "SELECT ts, open, high, low, close, volume, amount "
-                        "FROM baostock_bars "
-                        "WHERE symbol=? AND period=? AND adjust=? "
-                        "AND ts>=? AND ts<=? ORDER BY ts",
-                        (symbol, period, adjust, start_ts, end_ts),
-                    ).fetchall()
-                finally:
-                    conn.close()
+                rows = self._get_conn().execute(
+                    "SELECT ts, open, high, low, close, volume, amount "
+                    "FROM baostock_bars "
+                    "WHERE symbol=? AND period=? AND adjust=? "
+                    "AND ts>=? AND ts<=? ORDER BY ts",
+                    (symbol, period, adjust, start_ts, end_ts),
+                ).fetchall()
             return [self._row_to_bar(r) for r in rows]
         except Exception as e:
             logger.warning(f"BaostockCache 查询失败: {e}")
@@ -216,15 +265,11 @@ class _BaostockCache:
         """返回该键最大的 ts（用于判断是否需要拉取最新数据）。"""
         try:
             with self._lock:
-                conn = self._get_conn()
-                try:
-                    row = conn.execute(
-                        "SELECT MAX(ts) FROM baostock_bars "
-                        "WHERE symbol=? AND period=? AND adjust=?",
-                        (symbol, period, adjust),
-                    ).fetchone()
-                finally:
-                    conn.close()
+                row = self._get_conn().execute(
+                    "SELECT MAX(ts) FROM baostock_bars "
+                    "WHERE symbol=? AND period=? AND adjust=?",
+                    (symbol, period, adjust),
+                ).fetchone()
             return int(row[0]) if row and row[0] else 0
         except Exception:
             return 0
@@ -233,17 +278,33 @@ class _BaostockCache:
         """返回该键最小的 ts（用于判断是否需要拉取更早数据）。"""
         try:
             with self._lock:
-                conn = self._get_conn()
-                try:
-                    row = conn.execute(
-                        "SELECT MIN(ts) FROM baostock_bars "
-                        "WHERE symbol=? AND period=? AND adjust=?",
-                        (symbol, period, adjust),
-                    ).fetchone()
-                finally:
-                    conn.close()
+                row = self._get_conn().execute(
+                    "SELECT MIN(ts) FROM baostock_bars "
+                    "WHERE symbol=? AND period=? AND adjust=?",
+                    (symbol, period, adjust),
+                ).fetchone()
             return int(row[0]) if row and row[0] else 0
         except Exception:
+            return 0
+
+    def delete_bars(self, symbol: str, period: str, adjust: str) -> int:
+        """删除某 (symbol, period, adjust) 键的全部 K 线。
+
+        用于 qfq 复权漂移修正：除权后全量重拉前清空旧复权价历史，
+        避免已消失/变更 ts 的残留（正常 upsert 只能覆盖同名 ts）。
+        """
+        try:
+            with self._lock:
+                conn = self._get_conn()
+                cur = conn.execute(
+                    "DELETE FROM baostock_bars "
+                    "WHERE symbol=? AND period=? AND adjust=?",
+                    (symbol, period, adjust),
+                )
+                conn.commit()
+            return cur.rowcount
+        except Exception as e:  # pragma: no cover
+            logger.warning(f"BaostockCache 删除失败: {e}")
             return 0
 
     # ── 写入 ──
@@ -252,7 +313,11 @@ class _BaostockCache:
         self, symbol: str, period: str, adjust: str,
         bars: list[Bar],
     ) -> int:
-        """批量 upsert K 线数据（INSERT OR REPLACE，按 ts 去重取新）。"""
+        """批量 upsert K 线数据（INSERT OR REPLACE，按 ts 去重取新）。
+
+        分钟线附带滚动保留：超过 ``_INTRADAY_RETENTION_DAYS`` 的旧数据按
+        ``_PRUNE_INTERVAL`` 节流自动清理，避免短周期数据无限膨胀。
+        """
         if not bars:
             return 0
         rows = [
@@ -264,41 +329,137 @@ class _BaostockCache:
         try:
             with self._lock:
                 conn = self._get_conn()
-                try:
-                    conn.executemany(
-                        "INSERT OR REPLACE INTO baostock_bars "
-                        "(symbol, period, adjust, ts, open, high, low, close, volume, amount) "
-                        "VALUES (?,?,?,?,?,?,?,?,?,?)",
-                        rows,
-                    )
-                    conn.commit()
-                finally:
-                    conn.close()
+                conn.executemany(
+                    "INSERT OR REPLACE INTO baostock_bars "
+                    "(symbol, period, adjust, ts, open, high, low, close, volume, amount) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    rows,
+                )
+                if is_intraday(period):
+                    self._prune_intraday_locked(conn, symbol, period, adjust)
+                conn.commit()
             return len(rows)
         except Exception as e:  # pragma: no cover
             logger.warning(f"BaostockCache 写入失败: {e}")
             return 0
 
+    def _prune_intraday_locked(
+        self, conn: sqlite3.Connection, symbol: str, period: str, adjust: str,
+    ) -> None:
+        """清理过老的分钟线数据（调用方须持有 self._lock 且在事务内）。
+
+        以 baostock_meta(category='prune') 记录每键上次清理时间，节流
+        ``_PRUNE_INTERVAL`` 秒，避免每次 upsert 都执行 DELETE。
+        """
+        now = time.time()
+        prune_key = f"{symbol}:{period}:{adjust}"
+        row = conn.execute(
+            "SELECT created FROM baostock_meta WHERE category='prune' AND key=?",
+            (prune_key,),
+        ).fetchone()
+        if row and now - float(row["created"]) < _PRUNE_INTERVAL:
+            return
+        cutoff_ms = int((now - _INTRADAY_RETENTION_DAYS * 86400) * 1000)
+        cur = conn.execute(
+            "DELETE FROM baostock_bars "
+            "WHERE symbol=? AND period=? AND adjust=? AND ts<?",
+            (symbol, period, adjust, cutoff_ms),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO baostock_meta (category, key, payload, created) "
+            "VALUES ('prune', ?, '{}', ?)",
+            (prune_key, now),
+        )
+        if cur.rowcount > 0:
+            logger.info(
+                f"BaostockCache 分钟线滚动清理 {prune_key}: 删除 {cur.rowcount} 行"
+                f"（保留 {_INTRADAY_RETENTION_DAYS} 天）"
+            )
+
+    # ── API 日调用配额（baostock 官方 50000 次/账号/天）──
+
+    def quota_incr(
+        self, day: str, api_name: str, limit: int, warn_ratio: float = 0.8,
+    ) -> int:
+        """当日数据接口调用计数原子 +1，返回已用次数；达到 limit 抛 ProviderError。
+
+        存储于 baostock_meta(category='quota', key=YYYY-MM-DD)，payload 含
+        总次数与按接口拆分（by_api），便于排查配额消耗来源；按自然日键控，
+        次日自动重置。调用方须在外层捕获 ProviderError 走缓存兜底路径。
+        """
+        with self._lock:
+            conn = self._get_conn()
+            row = conn.execute(
+                "SELECT payload FROM baostock_meta "
+                "WHERE category='quota' AND key=?",
+                (day,),
+            ).fetchone()
+            try:
+                data = json.loads(row["payload"]) if row else {}
+            except Exception:
+                data = {}
+            used = int(data.get("count", 0))
+            if used >= limit:
+                raise ProviderError(
+                    f"baostock 日调用配额已用尽（{used}/{limit}），次日自动重置；"
+                    "已缓存的历史数据仍可正常使用"
+                )
+            data["count"] = used + 1
+            by_api = data.get("by_api") or {}
+            by_api[api_name] = int(by_api.get(api_name, 0)) + 1
+            data["by_api"] = by_api
+            conn.execute(
+                "INSERT OR REPLACE INTO baostock_meta (category, key, payload, created) "
+                "VALUES ('quota', ?, ?, ?)",
+                (day, json.dumps(data, ensure_ascii=False), time.time()),
+            )
+            conn.commit()
+        new_used = data["count"]
+        if new_used == int(limit * warn_ratio):
+            logger.warning(
+                f"baostock 当日调用已达 {new_used}/{limit}"
+                f"（{warn_ratio:.0%} 水位），请控制拉取频率"
+            )
+        return new_used
+
+    def quota_snapshot(self, day: str) -> dict[str, Any]:
+        """读取当日配额使用情况（观测/日志用）。未产生调用时返回零值。"""
+        try:
+            with self._lock:
+                row = self._get_conn().execute(
+                    "SELECT payload FROM baostock_meta "
+                    "WHERE category='quota' AND key=?",
+                    (day,),
+                ).fetchone()
+            if not row:
+                return {"count": 0, "by_api": {}}
+            return json.loads(row["payload"])
+        except Exception:
+            return {"count": 0, "by_api": {}}
+
     # ── 通用键值缓存（基本面 / 分红 / 季频财务 / 交易日历）──
 
     def get_meta(self, category: str, key: str, ttl: float) -> Any | None:
-        """读取键值缓存，超过 ttl 秒视为过期返回 None。"""
+        """读取键值缓存，超过 ttl 秒视为过期返回 None（并惰性删除过期条目）。"""
         try:
             with self._lock:
                 conn = self._get_conn()
-                try:
-                    row = conn.execute(
-                        "SELECT payload, created FROM baostock_meta "
-                        "WHERE category=? AND key=?",
+                row = conn.execute(
+                    "SELECT payload, created FROM baostock_meta "
+                    "WHERE category=? AND key=?",
+                    (category, key),
+                ).fetchone()
+                if not row:
+                    return None
+                if time.time() - float(row["created"]) > ttl:
+                    # 惰性删除：过期条目即时清理，避免 meta 表无限膨胀
+                    conn.execute(
+                        "DELETE FROM baostock_meta WHERE category=? AND key=?",
                         (category, key),
-                    ).fetchone()
-                finally:
-                    conn.close()
-            if not row:
-                return None
-            if time.time() - float(row["created"]) > ttl:
-                return None
-            return json.loads(row["payload"])
+                    )
+                    conn.commit()
+                    return None
+                return json.loads(row["payload"])
         except Exception:
             return None
 
@@ -311,15 +472,12 @@ class _BaostockCache:
         try:
             with self._lock:
                 conn = self._get_conn()
-                try:
-                    conn.execute(
-                        "INSERT OR REPLACE INTO baostock_meta "
-                        "(category, key, payload, created) VALUES (?,?,?,?)",
-                        (category, key, payload, time.time()),
-                    )
-                    conn.commit()
-                finally:
-                    conn.close()
+                conn.execute(
+                    "INSERT OR REPLACE INTO baostock_meta "
+                    "(category, key, payload, created) VALUES (?,?,?,?)",
+                    (category, key, payload, time.time()),
+                )
+                conn.commit()
         except Exception as e:  # pragma: no cover
             logger.warning(f"BaostockCache meta 写入失败: {e}")
 
@@ -332,16 +490,13 @@ class _BaostockCache:
         try:
             with self._lock:
                 conn = self._get_conn()
-                try:
-                    conn.executemany(
-                        "INSERT OR REPLACE INTO baostock_stocks "
-                        "(code, symbol, market, name, trade_status, type, updated_at) "
-                        "VALUES (?,?,?,?,?,?,?)",
-                        rows,
-                    )
-                    conn.commit()
-                finally:
-                    conn.close()
+                conn.executemany(
+                    "INSERT OR REPLACE INTO baostock_stocks "
+                    "(code, symbol, market, name, trade_status, type, updated_at) "
+                    "VALUES (?,?,?,?,?,?,?)",
+                    rows,
+                )
+                conn.commit()
             return len(rows)
         except Exception as e:  # pragma: no cover
             logger.warning(f"BaostockCache stocks 写入失败: {e}")
@@ -349,8 +504,9 @@ class _BaostockCache:
 
     def query_stocks(
         self, keyword: str = "", market: str = "", limit: int = 500,
+        type: str = "",
     ) -> list[dict[str, str]]:
-        """本地关键词搜索股票代码（LIKE symbol/name）。"""
+        """本地关键词搜索股票代码（LIKE symbol/name），可按 type 过滤（stock/index/etf）。"""
         clauses: list[str] = []
         params: list[Any] = []
         kw = strip_prefix(keyword).lower() if keyword else ""
@@ -361,19 +517,19 @@ class _BaostockCache:
         if mk:
             clauses.append("market = ?")
             params.append(mk)
+        tp = (type or "").lower()
+        if tp:
+            clauses.append("type = ?")
+            params.append(tp)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         params.append(limit)
         try:
             with self._lock:
-                conn = self._get_conn()
-                try:
-                    rows = conn.execute(
-                        f"SELECT symbol, market, name, type, trade_status FROM baostock_stocks "
-                        f"{where} ORDER BY symbol LIMIT ?",
-                        tuple(params),
-                    ).fetchall()
-                finally:
-                    conn.close()
+                rows = self._get_conn().execute(
+                    f"SELECT symbol, market, name, type, trade_status FROM baostock_stocks "
+                    f"{where} ORDER BY symbol LIMIT ?",
+                    tuple(params),
+                ).fetchall()
             return [dict(r) for r in rows]
         except Exception as e:
             logger.warning(f"BaostockCache stocks 查询失败: {e}")
@@ -383,13 +539,9 @@ class _BaostockCache:
         """返回缓存表中的股票代码总数。"""
         try:
             with self._lock:
-                conn = self._get_conn()
-                try:
-                    return conn.execute(
-                        "SELECT COUNT(*) FROM baostock_stocks"
-                    ).fetchone()[0]
-                finally:
-                    conn.close()
+                return self._get_conn().execute(
+                    "SELECT COUNT(*) FROM baostock_stocks"
+                ).fetchone()[0]
         except Exception:
             return 0
 
@@ -397,13 +549,9 @@ class _BaostockCache:
         """返回最近一次全量更新的时间戳字符串（YYYY-MM-DD HH:MM:SS）。"""
         try:
             with self._lock:
-                conn = self._get_conn()
-                try:
-                    row = conn.execute(
-                        "SELECT MAX(updated_at) FROM baostock_stocks"
-                    ).fetchone()
-                finally:
-                    conn.close()
+                row = self._get_conn().execute(
+                    "SELECT MAX(updated_at) FROM baostock_stocks"
+                ).fetchone()
             return str(row[0]) if row and row[0] else ""
         except Exception:
             return ""
@@ -425,24 +573,88 @@ class _BaostockCache:
 
 
 _CACHE: _BaostockCache | None = None
+_CACHE_FAILED_UNTIL: float = 0.0
 _CACHE_LOCK = Lock()
 
 
 def _get_cache() -> _BaostockCache | None:
-    """获取 _BaostockCache 单例（首次调用惰性初始化）。返回 None 表示不可用。"""
-    global _CACHE
+    """获取 _BaostockCache 单例（首次调用惰性初始化）。返回 None 表示不可用。
+
+    初始化失败（_init_db 内部吞异常、连接为 None）时进入 60s 负缓存，
+    避免每次行情调用都重复尝试建库。
+    """
+    global _CACHE, _CACHE_FAILED_UNTIL
     if _CACHE is not None:
         return _CACHE
     with _CACHE_LOCK:
-        if _CACHE is None:
-            workspace = os.getenv("WORKSPACE_DIR") or os.getcwd()
-            db_path = os.path.join(workspace, "databases", "market.db")
-            try:
-                _CACHE = _BaostockCache(db_path)
-            except Exception as e:  # pragma: no cover
-                logger.warning(f"BaostockCache 初始化失败: {e}")
-                return None
+        if _CACHE is not None:
+            return _CACHE
+        if time.monotonic() < _CACHE_FAILED_UNTIL:
+            return None
+        workspace = os.getenv("WORKSPACE_DIR") or os.getcwd()
+        db_path = os.path.join(workspace, "databases", "market.db")
+        cache = _BaostockCache(db_path)
+        if cache._conn is None:
+            _CACHE_FAILED_UNTIL = time.monotonic() + 60
+            return None
+        _CACHE = cache
     return _CACHE
+
+
+def lookup_stock_name(symbol: str) -> str:
+    """根据裸代码从本地 market.db 查中文名（baostock_stocks → symbols 双表兜底）。"""
+    cache = _get_cache()
+    if cache is None:
+        return ""
+    sym = strip_prefix(symbol).upper()
+    try:
+        with cache._lock:
+            conn = cache._get_conn()
+            # 优先查 baostock_stocks（全量代码缓存，名称最全）
+            row = conn.execute(
+                "SELECT name FROM baostock_stocks WHERE symbol = ? LIMIT 1",
+                (sym,),
+            ).fetchone()
+            if row and row["name"]:
+                return row["name"]
+            # 兜底查 symbols 表（list_symbols 写入）
+            row = conn.execute(
+                "SELECT name FROM symbols WHERE symbol = ? LIMIT 1",
+                (sym,),
+            ).fetchone()
+            return (row["name"] if row else "") or ""
+    except Exception:
+        return ""
+
+
+def lookup_stock_meta(symbol: str) -> dict[str, str]:
+    """根据裸代码从本地 baostock_stocks 表查元数据（market/name/type）。
+
+    用于指数代码的市场解析：``detect_market`` 对上证系列指数裸代码
+    （000xxx）会误判为 SZ，这里通过全量代码缓存表的 type/market 字段
+    准确还原。未命中返回空 dict。
+    """
+    cache = _get_cache()
+    if cache is None:
+        return {}
+    sym = strip_prefix(symbol).upper()
+    try:
+        with cache._lock:
+            row = cache._get_conn().execute(
+                "SELECT symbol, market, name, type FROM baostock_stocks "
+                "WHERE symbol = ? LIMIT 1",
+                (sym,),
+            ).fetchone()
+        if not row:
+            return {}
+        return {
+            "symbol": row["symbol"] or sym,
+            "market": (row["market"] or "").upper(),
+            "name": row["name"] or "",
+            "type": (row["type"] or "").lower(),
+        }
+    except Exception:
+        return {}
 
 
 def _is_session_dead(msg: str) -> bool:
@@ -517,6 +729,21 @@ class BaostockProvider(MarketDataProvider):
                 raise ProviderError(f"baostock 登录异常: {e}") from e
 
     @classmethod
+    def _consume_quota(cls, api_name: str) -> None:
+        """数据接口调用前消耗 1 次日配额；超限抛 ProviderError。
+
+        计数持久化在 SQLite（跨进程重启不丢，按自然日重置）。所有
+        ``_bs.query_*`` 调用前必须先经此方法——调用点均在 _session_lock
+        内，配合 cache._lock 双重保证计数原子性。缓存不可用时放行，
+        与无缓存环境的既有行为保持一致。
+        """
+        cache = _get_cache()
+        if cache is None:
+            return
+        day = datetime.now().strftime("%Y-%m-%d")
+        cache.quota_incr(day, api_name, _DAILY_QUOTA, warn_ratio=_QUOTA_WARN_RATIO)
+
+    @classmethod
     def _reset_and_relogin(cls) -> None:
         """会话失效时重置并重新登录（仅在网络错误时调用）。"""
         with cls._session_lock:
@@ -579,6 +806,7 @@ class BaostockProvider(MarketDataProvider):
             with self._session_lock:
                 self._ensure_login()
                 for d in days_to_try:
+                    self._consume_quota("query_all_stock")
                     rs = _bs.query_all_stock(day=d)
                     if getattr(rs, "error_code", "0") != "0":
                         raise ProviderError(
@@ -639,12 +867,14 @@ class BaostockProvider(MarketDataProvider):
             logger.warning(f"baostock 全量股票代码拉取失败，使用现有缓存: {e}")
             return n > 0
 
-    def list_symbols(self, market: str = "", keyword: str = "") -> list[SymbolMeta]:
-        """基于本地 SQLite 缓存的全量股票代码搜索。"""
+    def list_symbols(
+        self, market: str = "", keyword: str = "", type: str = "",
+    ) -> list[SymbolMeta]:
+        """基于本地 SQLite 缓存的全量股票代码搜索，可按 type 过滤（stock/index/etf）。"""
         if not self._ensure_stocks_cache():
             return []
         cache = _get_cache()
-        results = cache.query_stocks(keyword=keyword, market=market, limit=500)
+        results = cache.query_stocks(keyword=keyword, market=market, limit=500, type=type)
         return [
             {
                 "symbol": r["symbol"],
@@ -670,6 +900,14 @@ class BaostockProvider(MarketDataProvider):
         if p not in _PERIOD_MAP:
             raise ProviderError(f"baostock 不支持 {p} 周期")
         code = strip_prefix(symbol)
+        # 市场解析与 _fetch_bars_locked 一致：优先用调用方传入的 market，
+        # 回退 detect_market。指数场景由 GetIndexKlineTool 经
+        # _resolve_index_market 传入正确 market，避免 000xxx 裸代码歧义。
+        m = (kwargs.get("market") or "").upper() or detect_market(symbol)
+        # cache key 用 "MARKET:CODE" 组合（如 SH:000001），避免 000xxx 裸代码
+        # 在上证指数(sh.000001)与深市个股(sz.000001 平安银行)间缓存冲突。
+        # 旧缓存（裸代码 key）因 key 不同自然失效，不影响正确性。
+        cache_key = f"{m}:{code}" if m else code
 
         # 计算请求区间（与 _fetch_bars_locked 保持一致）
         end_dt = datetime.now()
@@ -685,21 +923,39 @@ class BaostockProvider(MarketDataProvider):
         # ── 1. 查询本地 SQLite 缓存 ──
         cached_bars: list[Bar] = []
         if cache:
-            cached_bars = cache.query(code, p, adjust, start_ts, end_ts)
+            cached_bars = cache.query(cache_key, p, adjust, start_ts, end_ts)
 
         # ── 2. 判断是否需要调用 API ──
         tol_ms = 60 * 1000 if is_intraday(p) else 24 * 3600 * 1000
+
+        # 请求是否触及“最新”区间：end 缺省或指向今天及以后，说明调用方想要
+        # 最新数据；对历史回测（end 指向过去）而言，本地缓存即权威，命中即返回。
+        wants_latest = (end is None) or (e >= end_dt.strftime("%Y-%m-%d"))
+        # 尾部新鲜度 TTL 与记录键：TTL 内刚拉过则信任缓存，否则强制补拉尾部。
+        fresh_ttl = _TAIL_FRESH_TTL_INTRADAY if is_intraday(p) else _TAIL_FRESH_TTL_DAILY
+        fetch_key = f"{cache_key}:{p}:{adjust}"
+
+        fetch_start = s
+        fetch_end = e
         if cached_bars and cache:
-            max_ts = cache.max_ts(code, p, adjust)
-            min_ts = cache.min_ts(code, p, adjust)
+            max_ts = cache.max_ts(cache_key, p, adjust)
+            min_ts = cache.min_ts(cache_key, p, adjust)
             tail_covered = max_ts >= end_ts - tol_ms
             head_covered = min_ts <= start_ts or min_ts == 0
+            # 尾部是否“新鲜”：TTL 内刚成功拉取过（None 表示已过期或从未记录）
+            tail_fresh = (
+                cache.get_meta("bars_fetch", fetch_key, fresh_ttl) is not None
+            )
 
             if tail_covered and head_covered:
-                # 缓存已覆盖请求区间首尾 → 全命中，直接返回
-                return cached_bars
-
-            if not tail_covered and head_covered:
+                # 缓存已覆盖请求区间首尾。
+                # 历史请求 → 缓存即权威，直接返回；
+                # 最新请求 → 仅在 TTL 内信任缓存，否则补拉尾部刷新活动 K 线。
+                if not wants_latest or tail_fresh:
+                    return cached_bars
+                fetch_start = _ts_to_date_str(max_ts) if max_ts > 0 else s
+                fetch_end = e
+            elif not tail_covered and head_covered:
                 # 仅缺尾部（最常见场景：需要最新数据）
                 # 从缓存最大 ts 的日期开始重新拉取（INSERT OR REPLACE 处理重叠）
                 fetch_start = _ts_to_date_str(max_ts) if max_ts > 0 else s
@@ -708,13 +964,13 @@ class BaostockProvider(MarketDataProvider):
                 # 仅缺头部（较少见：用户请求了更早的历史数据）
                 fetch_start = s
                 fetch_end = _ts_to_date_str(min_ts)
+                # 若同时想要最新且尾部已过期，顺带把 end 拉到最新以刷新尾部
+                if wants_latest and not tail_fresh:
+                    fetch_end = e
             else:
                 # 首尾均缺 → 拉取全量区间
                 fetch_start = s
                 fetch_end = e
-        else:
-            fetch_start = s
-            fetch_end = e
 
         # ── 3. 调用 baostock API（仅拉取缺失区间）──
         # baostock 不允许并发调用（会封 IP），全程持锁串行化。
@@ -725,6 +981,15 @@ class BaostockProvider(MarketDataProvider):
                 new_bars = self._fetch_bars_locked(
                     symbol, period, fetch_start, fetch_end, adjust, **kwargs,
                 )
+                # qfq 复权漂移检测：除权后历史 qfq 价被重算，增量补拉无法
+                # 修正缓存中的旧历史；命中漂移时全量重拉覆盖（先清后写）。
+                if adjust == "qfq" and cache and cached_bars and new_bars:
+                    refetched = self._refetch_on_qfq_drift(
+                        cache, cache_key, code, p, cached_bars, new_bars,
+                        fetch_end, adjust, **kwargs,
+                    )
+                    if refetched is not None:
+                        new_bars = refetched
         except ProviderError:
             # API 失败（如 IP 黑名单、网络超时）：有缓存则返回陈旧数据兜底
             if cached_bars:
@@ -737,11 +1002,15 @@ class BaostockProvider(MarketDataProvider):
 
         # ── 4. 持久化到 SQLite ──
         if cache and new_bars:
-            cache.upsert(code, p, adjust, new_bars)
+            cache.upsert(cache_key, p, adjust, new_bars)
+        # 记录本次成功拉取时间（无论是否有新 bar）：即便返回 0 条也说明尾部已
+        # 确认到位，TTL 内不必重复打 API；超过 TTL 后才会再次补拉尾部。
+        if cache:
+            cache.put_meta("bars_fetch", fetch_key, {"at": time.time()})
 
         # ── 5. 重新查询并返回（合并缓存 + 新数据）──
         if cache:
-            result = cache.query(code, p, adjust, start_ts, end_ts)
+            result = cache.query(cache_key, p, adjust, start_ts, end_ts)
             if result:
                 return result
 
@@ -760,7 +1029,10 @@ class BaostockProvider(MarketDataProvider):
         if p not in _PERIOD_MAP:
             raise ProviderError(f"baostock 不支持 {p} 周期")
         code = strip_prefix(symbol)
-        m = detect_market(symbol) or kwargs.get("market", "")
+        # 优先用调用方传入的 market（指数场景：GetIndexKlineTool 已通过
+        # _resolve_index_market 解析出正确的 SH/SZ，避免 detect_market 对
+        # 000xxx 裸代码误判为 SZ 把上证指数路由成平安银行）。
+        m = (kwargs.get("market") or "").upper() or detect_market(symbol)
         if m not in self.supports_markets:
             raise ProviderError(f"baostock 仅支持沪深，收到 market={m}")
         bs_code = f"{m.lower()}.{code}"
@@ -780,6 +1052,9 @@ class BaostockProvider(MarketDataProvider):
         # 瞬态错误：重登后重试一次，能救大部分会话半死场景
         last_err: str | Exception | None = None
         for attempt in range(2):
+            # 配额消耗放在 try 外：ProviderError 直传上层（不被重试逻辑包装），
+            # fetch_bars 捕获后返回缓存兜底。重试同样消耗配额。
+            self._consume_quota("query_history_k_data_plus")
             try:
                 rs = _bs.query_history_k_data_plus(
                     bs_code, fields, start_date=s, end_date=e,
@@ -842,6 +1117,84 @@ class BaostockProvider(MarketDataProvider):
         except Exception:
             return 0
 
+    def _refetch_on_qfq_drift(
+        self,
+        cache: _BaostockCache,
+        cache_key: str,
+        pure_code: str,
+        period: str,
+        cached_bars: list[Bar],
+        new_bars: list[Bar],
+        fetch_end: str,
+        adjust: Adjust,
+        **kwargs: Any,
+    ) -> list[Bar] | None:
+        """检测 qfq 前复权漂移，命中则全量重拉修正历史。
+
+        原理：除权除息后 baostock 会以最新价为基准重算全部历史 qfq 价格，
+        而增量补拉（INSERT OR REPLACE）只覆盖重叠区间，缓存中除权前的旧
+        历史 bar 不会被修正，导致同一 ts 出现新旧两套复权价（qfq 漂移）。
+
+        检测：增量拉取起点是缓存 max_ts 当日，重叠区的锚点 bar（缓存尾部
+        已收线的 K 线）在新数据中的 close 偏差超过 ``_QFQ_DRIFT_TOLERANCE``
+        即判定漂移。锚点必须已收线——当日在盘 bar 的价格变动是行情本身，
+        不能作为复权漂移证据（盘中跳过，次日查询时自然补检）。
+
+        返回全量重拉后的 bars；无漂移、锚点不可用或重拉失败时返回 None
+        （调用方回退为增量结果，不阻塞主流程）。调用方须持有 _session_lock。
+        """
+        anchor = cached_bars[-1]
+        anchor_ts = anchor["ts"]
+        anchor_close = float(anchor.get("close") or 0)
+        if anchor_close <= 0:
+            return None
+        now_ms = int(time.time() * 1000)
+        if is_intraday(period):
+            # 分钟线：当根未收线（ts + 周期 > now）不做锚点
+            period_ms = int(period[:-1]) * 60 * 1000
+            if anchor_ts + period_ms > now_ms:
+                return None
+        else:
+            # 日线以上：当日 bar 可能在盘，不做锚点
+            if anchor_ts >= _date_str_to_ts(datetime.now().strftime("%Y-%m-%d")):
+                return None
+        new_anchor = next((b for b in new_bars if b["ts"] == anchor_ts), None)
+        if new_anchor is None:
+            return None
+        new_close = float(new_anchor.get("close") or 0)
+        if new_close <= 0:
+            return None
+        drift = abs(new_close - anchor_close) / anchor_close
+        if drift < _QFQ_DRIFT_TOLERANCE:
+            return None
+
+        logger.warning(
+            f"检测到 qfq 复权漂移 {pure_code}:{period}（锚点 {anchor_ts} "
+            f"缓存 close={anchor_close} vs 新拉 close={new_close}，"
+            f"偏差 {drift:.2%}），全量重拉修正历史"
+        )
+        # 全量重拉起点：缓存全局最早日期，覆盖全部已缓存历史
+        min_ts = cache.min_ts(cache_key, period, adjust)
+        if min_ts <= 0:
+            min_ts = cached_bars[0]["ts"]
+        full_start = _ts_to_date_str(min_ts)
+        try:
+            full_bars = self._fetch_bars_locked(
+                pure_code, period, full_start, fetch_end, adjust, **kwargs,
+            )
+        except ProviderError as e:
+            logger.warning(f"qfq 漂移全量重拉失败 {pure_code}:{period}: {e}，保留增量结果")
+            return None
+        if not full_bars:
+            return None
+        # 先清后写：消除旧复权价残留（调用方随后统一 upsert full_bars）
+        deleted = cache.delete_bars(cache_key, period, adjust)
+        logger.info(
+            f"qfq 漂移修正 {pure_code}:{period}：清除旧历史 {deleted} 条，"
+            f"重拉 {len(full_bars)} 条（{full_start} ~ {fetch_end}）"
+        )
+        return full_bars
+
     # ── 辅助方法 ──
 
     @staticmethod
@@ -883,7 +1236,9 @@ class BaostockProvider(MarketDataProvider):
         try:
             with self._session_lock:
                 self._ensure_login()
+                self._consume_quota("query_stock_basic")
                 rs_basic = _bs.query_stock_basic(code=bs_code)
+                self._consume_quota("query_stock_industry")
                 rs_industry = _bs.query_stock_industry(code=bs_code)
         except ProviderError:
             return {}
@@ -932,6 +1287,7 @@ class BaostockProvider(MarketDataProvider):
         try:
             with self._session_lock:
                 self._ensure_login()
+                self._consume_quota("query_dividend_data")
                 rs = _bs.query_dividend_data(
                     code=bs_code, year=year, yearType=year_type,
                 )
@@ -969,6 +1325,7 @@ class BaostockProvider(MarketDataProvider):
         try:
             with self._session_lock:
                 self._ensure_login()
+                self._consume_quota(api_name)
                 fn = getattr(_bs, api_name)
                 rs = fn(code=bs_code, year=year, quarter=quarter)
         except ProviderError:
@@ -1024,6 +1381,7 @@ class BaostockProvider(MarketDataProvider):
         try:
             with self._session_lock:
                 self._ensure_login()
+                self._consume_quota("query_trade_dates")
                 rs = _bs.query_trade_dates(start_date=start, end_date=end)
         except ProviderError:
             return []

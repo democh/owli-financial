@@ -2,20 +2,32 @@
  * Mermaid 图表渲染组件：支持缩放、拖动、代码视图。
  */
 import { useEffect, useRef, useState } from 'react'
-import mermaid from 'mermaid'
+import type MermaidApi from 'mermaid'
 import { Eye, Code, ZoomIn, ZoomOut } from 'lucide-react'
 import { hljs } from './shared'
 
-// 初始化 mermaid
-mermaid.initialize({
-  startOnLoad: false,
-  theme: 'neutral',
-  fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, sans-serif',
-  fontSize: 14,
-  securityLevel: 'loose',
-  flowchart: { curve: 'basis', htmlLabels: true },
-  sequence: { mirrorActors: false, messageFontSize: 13 },
-})
+// mermaid 体积超 2MB，改为按需动态加载：首次渲染 mermaid 代码块时才下载该 chunk，
+// 模块级 Promise 缓存保证全局只加载/初始化一次。
+let mermaidPromise: Promise<typeof MermaidApi> | null = null
+
+function loadMermaid(): Promise<typeof MermaidApi> {
+  if (!mermaidPromise) {
+    mermaidPromise = import('mermaid').then((mod) => {
+      const mermaid = mod.default
+      mermaid.initialize({
+        startOnLoad: false,
+        theme: 'neutral',
+        fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, sans-serif',
+        fontSize: 14,
+        securityLevel: 'loose',
+        flowchart: { curve: 'basis', htmlLabels: true },
+        sequence: { mirrorActors: false, messageFontSize: 13 },
+      })
+      return mermaid
+    })
+  }
+  return mermaidPromise
+}
 
 type MermaidView = 'preview' | 'code'
 
@@ -40,7 +52,8 @@ export function MermaidBlock({ code }: { code: string }) {
     if (!code.trim()) return
     setLoading(true)
     const id = `mermaid-${mermaidId++}`
-    mermaid.render(id, code)
+    loadMermaid()
+      .then((mermaid) => mermaid.render(id, code))
       .then(({ svg }) => { setSvg(svg); setLoading(false) })
       .catch((e) => { setError(String(e.message || e)); setLoading(false) })
   }, [code])

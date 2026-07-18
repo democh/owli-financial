@@ -193,13 +193,6 @@ export function stopAgent(): void {
   rawSend({ type: 'stop' })
 }
 
-/** 重置对话 */
-export function resetChat(): void {
-  rawSend({ type: 'reset' })
-  useChatStore.getState().reset()
-  useAgentStore.getState().reset()
-}
-
 /** 压缩上下文 */
 export function compressContext(): void {
   rawSend({ type: 'compress' })
@@ -277,6 +270,11 @@ export function renameSession(id: string, title: string): void {
 }
 export function refreshSessions(): void {
   rawSend({ type: 'session_list' })
+}
+
+/** 重置聊天状态（清空 turns） */
+export function resetChat(): void {
+  useChatStore.getState().reset()
 }
 
 // ── WebSocket 管理器 ──

@@ -70,6 +70,8 @@ TOOL_GROUPS: dict[str, dict] = {
     "quant": {
         "tools": {
             "get_kline",
+            "get_index_kline",
+            "list_indices",
             "get_indicators",
             "analyze_symbol",
             "detect_levels",
@@ -84,7 +86,7 @@ TOOL_GROUPS: dict[str, dict] = {
             "clear_analysis",
         },
         "guide": "system/quant.md",
-        "desc": "行情量化分析：一站式 analyze_symbol 编排、拉取 K 线与技术指标、执行策略/playbook、绘制划线、产出交易研判信号",
+        "desc": "行情量化分析：一站式 analyze_symbol 编排、拉取 K 线与技术指标、指数行情、执行策略/playbook、绘制划线、产出交易研判信号",
         "keywords": [
             "行情", "股票", "k线", "kline", "划线", "趋势线",
             "技术分析", "指标", "macd", "均线", "支撑", "压力",
@@ -94,6 +96,8 @@ TOOL_GROUPS: dict[str, dict] = {
             "形态标注", "标注形态", "吞没", "锤子线", "十字星",
             "三白兵", "乌云盖顶", "早晨之星", "黄昏之星",
             "缠论", "中枢", "买点", "背驰", "笔", "分型",
+            "指数", "大盘", "上证", "深证", "沪深300", "创业板指",
+            "科创50", "上证50", "中证500", "上证指数", "大盘走势",
         ],
     },
     "fundamental": {
@@ -123,15 +127,20 @@ TOOL_GROUPS: dict[str, dict] = {
             "get_sector_flow",
             "get_market_overview",
             "get_economic_calendar",
+            "get_macro_news",
+            "get_industry_news",
         },
         "guide": "system/macro.md",
-        "desc": "宏观分析：宏观经济指标(CPI/PPI/PMI/M2/GDP/LPR)、行业板块、资金流向、市场总览、经济日历",
+        "desc": "宏观分析：宏观经济指标(CPI/PPI/PMI/M2/GDP/LPR)、行业板块、资金流向、市场总览、经济日历、宏观政策新闻、行业新闻",
         "keywords": [
             "宏观", "cpi", "ppi", "pmi", "m2", "gdp", "lpr", "利率",
             "货币", "经济数据", "经济周期", "宏观分析",
             "行业板块", "板块", "行业", "资金流", "北向资金",
             "主力资金", "市场情绪", "市场总览", "涨跌家数",
             "经济日历", "板块轮动", "热点", "资金流向",
+            "宏观新闻", "政策新闻", "财经要闻", "政策动向",
+            "货币政策", "财政政策", "监管动态", "政策导向",
+            "行业新闻", "行业资讯", "板块新闻",
         ],
     },
     "research": {
@@ -141,14 +150,28 @@ TOOL_GROUPS: dict[str, dict] = {
             "get_announcements",
             "get_company_news",
             "get_dragon_tiger",
+            "get_stock_news",
         },
         "guide": "system/research.md",
-        "desc": "研报与资讯：机构研报、分析师一致预期、公司公告、个股新闻、龙虎榜",
+        "desc": "研报与资讯：机构研报、分析师一致预期、公司公告、个股新闻(多源爬虫)、龙虎榜",
         "keywords": [
             "研报", "研究报告", "机构评级", "评级", "目标价",
             "分析师", "一致预期", "卖方", "公告", "披露",
             "新闻", "资讯", "舆情", "催化剂", "龙虎榜",
             "游资", "席位", "机构席位", "上榜", "研报分析",
+            "个股新闻", "东方财富新闻", "新浪财经", "多源新闻",
+        ],
+    },
+    "sentiment": {
+        "tools": {
+            "analyze_sentiment",
+        },
+        "guide": "system/sentiment.md",
+        "desc": "个股情绪分析：一站式跨维度情绪简报（资金面+量价+龙虎榜+新闻舆情），产出情绪评分/标签/一句话结论",
+        "keywords": [
+            "情绪分析", "个股情绪", "市场情绪", "资金情绪", "舆情分析",
+            "情绪面", "资金面分析", "主力资金", "市场热度", "情绪",
+            "sentiment", "热度分析", "资金流向分析", "龙虎榜情绪",
         ],
     },
 }

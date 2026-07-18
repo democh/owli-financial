@@ -6,7 +6,7 @@ P1 优化：_load_md 按 (path, mtime_ns) 缓存文件内容，避免高频磁�
            mtime 变化时自动失效，保留热更新语义。
 P2 优化：build_system_prompt 支持可选 token 预算，在头部超预算时
            优先裁剪易变部分（evolution_adaptations → tools_overview），
-           保护低位的核心系统提示不被陆遗。
+           保护低位的核心系统提示不被遗漏。
 """
 from __future__ import annotations
 
@@ -66,7 +66,7 @@ def build_system_prompt(
         tools_overview: 工具使用指南
         evolution_adaptations: 自进化 prompt 补丁（动态追加）
         token_budget: 可选 token 预算。不为 None 时，超预算会分层裁剪（P2）：
-            先砍 evolution_adaptations → 再砍 tools_overview，避免核心系统提示陆遗。
+            先砍 evolution_adaptations → 再砍 tools_overview，避免核心系统提示遗漏。
     """
     parts = [
         _load_md("system/system.md"),

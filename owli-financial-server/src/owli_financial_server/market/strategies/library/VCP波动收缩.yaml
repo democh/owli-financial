@@ -1,0 +1,41 @@
+name: VCP波动收缩
+description: Minervini VCP 体系：回调幅度与成交量逐次收敛，放量突破 pivot 点
+timeframes: [1d]
+inputs:
+  min_confidence: 0.72
+signals:
+  - when: "vcp.get('phase') == 'breakout'"
+    emit:
+      direction: long
+      confidence: 0.72
+      horizon: medium
+      rationale_hint: VCP 突破：波动逐次收敛后放量突破 pivot，趋势启动初期介入
+      entry: close
+      stop_loss: "vcp['stop'] if vcp.get('stop') else low"
+      take_profit:
+        - "vcp['target'] if vcp.get('target') else close * 1.2"
+  - when: "vcp.get('phase') == 'contracting'"
+    emit:
+      direction: watch
+      confidence: 0.5
+      horizon: medium
+      rationale_hint: VCP 收缩中：回调幅度与量能逐次递减，等待放量突破 pivot
+      entry: close
+      stop_loss: "vcp['stop'] if vcp.get('stop') else low"
+      take_profit:
+        - "vcp['target'] if vcp.get('target') else close * 1.2"
+drawings:
+  - kind: hline
+    from_structure: vcp_pivot
+    label: VCP Pivot 突破位
+    style:
+      color: "#dc2626"
+  - kind: hline
+    at: "vcp['stop'] if vcp.get('stop') else low"
+    label: 末次收缩低点
+    style:
+      color: "#2563eb"
+      dash: true
+llm:
+  system_hint: VCP 核心是"收缩"：关注回调幅度是否逐次递减、量能是否同步萎缩；突破必须放量，假突破立即止损
+  fields: [narrative, risk]

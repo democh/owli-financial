@@ -83,7 +83,6 @@ export function FileChangeCard({ name, args, result }: FileChangeCardProps) {
   const summary = parseSummary(name, result)
   const diffStats = parseDiffStats(result)
   const diffText = extractDiff(result)
-  const wantDiff = isEdit || isWrite
 
   return (
     <div className={`file-change-card-wrapper${showDiff && diffText ? ' has-diff' : ''}`}>

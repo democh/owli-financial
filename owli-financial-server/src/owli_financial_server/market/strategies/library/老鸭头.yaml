@@ -1,0 +1,41 @@
+name: 老鸭头
+description: MA5/10 上穿 MA60（鸭颈）→ 回踩不破 MA60（鸭头）→ 再度金叉放量（鸭嘴张开）
+timeframes: [1d]
+inputs:
+  min_confidence: 0.66
+signals:
+  - when: "laoyatou.get('phase') == 'mouth'"
+    emit:
+      direction: long
+      confidence: 0.66
+      horizon: medium
+      rationale_hint: 老鸭头：鸭嘴张开放量起涨，中线趋势延续信号
+      entry: close
+      stop_loss: "laoyatou['stop'] if laoyatou.get('stop') else low"
+      take_profit:
+        - "laoyatou['target'] if laoyatou.get('target') else close * 1.15"
+  - when: "laoyatou.get('phase') == 'head'"
+    emit:
+      direction: watch
+      confidence: 0.42
+      horizon: medium
+      rationale_hint: 老鸭头鸭头回踩中：守住 MA60，等待鸭嘴张开（MA5 重新金叉 MA10 放量）
+      entry: close
+      stop_loss: "laoyatou['stop'] if laoyatou.get('stop') else low"
+      take_profit:
+        - "laoyatou['target'] if laoyatou.get('target') else close * 1.15"
+drawings:
+  - kind: hline
+    from_structure: laoyatou_ma60
+    label: MA60 鸭颈支撑
+    style:
+      color: "#9333ea"
+  - kind: hline
+    at: "laoyatou['stop'] if laoyatou.get('stop') else low"
+    label: 鸭头低点止损
+    style:
+      color: "#2563eb"
+      dash: true
+llm:
+  system_hint: 老鸭头是中线均线形态，鸭头回踩必须守住 MA60；鸭嘴张开需放量确认，缩量金叉可靠性差
+  fields: [narrative, risk]

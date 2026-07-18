@@ -69,6 +69,94 @@ def _ok(symbol: str, section: str, data: Any, **extra: Any) -> str:
     }, ensure_ascii=False)
 
 
+# ── 东财研报原始接口（保留 akshare 丢弃的目标价字段）──
+
+_EM_REPORT_URL = "https://reportapi.eastmoney.com/report/list"
+
+
+def _to_float(v: Any) -> float | None:
+    """解析东财数值字段（字符串数字/None），非法值返回 None。"""
+    try:
+        return float(str(v).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _fetch_research_raw(code: str, limit: int) -> tuple[list[dict[str, Any]], int]:
+    """直调东财研报接口，返回 (原始行, currentYear)。
+
+    akshare 的 stock_research_report_em 在列映射时把 indvAimPriceT/L
+    （目标价上/下限）标为 "-" 丢弃，导致一致预期无法聚合目标价；此处请求
+    同一接口（单页 pageSize 覆盖 limit）保留全部原始字段。
+    结果复用 akshare 缓存（research TTL）；抓取失败写同 TTL 负缓存，
+    防止限流期每次查询都空等超时。
+    """
+    key = ak._cache_key("em_research_raw", {"code": code, "_limit": limit})
+    ttl = ak._ttl_for("research")
+    cache = ak._get_cache()
+    if cache is not None:
+        hit = cache.get(key, ttl)
+        if hit is not None:
+            if "neg" in hit:
+                raise ProviderError(f"东财研报接口暂不可用: {hit['neg']}")
+            return hit.get("rows", []), int(hit.get("year") or date.today().year)
+
+    import requests
+    params = {
+        "industryCode": "*", "pageSize": str(max(limit, 100)), "industry": "*",
+        "rating": "*", "ratingChange": "*", "beginTime": "2000-01-01",
+        "endTime": f"{date.today().year + 1}-01-01", "pageNo": "1",
+        "fields": "", "qType": "0", "orgCode": "", "code": code,
+        "rcode": "", "p": "1", "pageNum": "1", "pageNumber": "1",
+    }
+    try:
+        r = requests.get(_EM_REPORT_URL, params=params, timeout=15)
+        j = r.json()
+        rows = j.get("data") or []
+        year = int(j.get("currentYear") or date.today().year)
+    except Exception as e:
+        if cache is not None:
+            cache.put(key, {"neg": str(e)[:200]})
+        raise ProviderError(f"东财研报接口请求失败: {e}") from e
+    if cache is not None:
+        cache.put(key, {"rows": rows, "year": year})
+    return rows, year
+
+
+def _raw_report_rows(rows: list[dict[str, Any]], year: int, limit: int) -> list[dict[str, Any]]:
+    """原始行 → 中文列研报表（列名与 akshare 对齐，新增目标价上下限列）。"""
+    out: list[dict[str, Any]] = []
+    for i, x in enumerate(rows[:limit], 1):
+        row: dict[str, Any] = {
+            "序号": i,
+            "股票代码": x.get("stockCode"),
+            "股票简称": x.get("stockName"),
+            "报告名称": x.get("title"),
+            "东财评级": x.get("emRatingName"),
+            "机构": x.get("orgSName"),
+            "日期": (x.get("publishDate") or "")[:10],
+        }
+        cnt = _to_float(x.get("count"))
+        if cnt is not None:
+            row["近一月个股研报数"] = cnt
+        lo, hi = _to_float(x.get("indvAimPriceL")), _to_float(x.get("indvAimPriceT"))
+        if lo is not None and lo > 0:
+            row["目标价下限"] = lo
+        if hi is not None and hi > 0:
+            row["目标价上限"] = hi
+        for label, fld in (
+            (f"{year}-盈利预测-收益", "predictThisYearEps"),
+            (f"{year}-盈利预测-市盈率", "predictThisYearPe"),
+            (f"{year + 1}-盈利预测-收益", "predictNextYearEps"),
+            (f"{year + 1}-盈利预测-市盈率", "predictNextYearPe"),
+        ):
+            v = _to_float(x.get(fld))
+            if v is not None:
+                row[label] = v
+        out.append(row)
+    return out
+
+
 class GetResearchReportsTool(Tool):
     name = "get_research_reports"
     description = (
@@ -98,8 +186,9 @@ class GetResearchReportsTool(Tool):
 class GetAnalystConsensusTool(Tool):
     name = "get_analyst_consensus"
     description = (
-        "汇总个股分析师一致预期：从近期研报聚合评级分布与目标价区间。"
-        "用于快速把握卖方整体倾向。数据源：akshare（东财研报聚合）。"
+        "汇总个股分析师一致预期：从近期研报聚合评级分布与目标价区间（最低/最高/平均/样本数）。"
+        "用于快速把握卖方整体倾向。数据源：东财研报接口（保留目标价原始字段；"
+        "接口失败时降级 akshare，此时无目标价）。"
     )
     parameters = {
         "type": "object",
@@ -114,36 +203,57 @@ class GetAnalystConsensusTool(Tool):
         if not symbol:
             return json.dumps({"success": False, "detail": "symbol 必填"}, ensure_ascii=False)
         code = strip_prefix(symbol)
-        try:
-            rows = ak.call("stock_research_report_em", category="research", limit=int(limit), symbol=code)
-        except (ProviderError, Exception) as e:
-            return _err(symbol, "analyst_consensus", e)
-        # 聚合评级分布与目标价
+        limit = int(limit)
         rating_counts: dict[str, int] = {}
-        targets: list[float] = []
-        rating_keys = ["东财评级", "评级", "最新评级", "投资评级"]
-        target_keys = ["目标价", "目标价格", "最新目标价"]
-        for r in rows:
-            rk = next((r.get(k) for k in rating_keys if r.get(k)), None)
-            if rk:
-                rating_counts[str(rk)] = rating_counts.get(str(rk), 0) + 1
-            tv = next((r.get(k) for k in target_keys if r.get(k) not in (None, "")), None)
+        targets: list[tuple[float, str]] = []  # (目标价中值, 日期)
+        report_rows: list[dict[str, Any]] = []
+        report_count = 0
+        try:
+            raw, year = _fetch_research_raw(code, limit)
+            raw = raw[:limit]
+            report_count = len(raw)
+            for x in raw:
+                rk = str(x.get("emRatingName") or "").strip()
+                if rk:
+                    rating_counts[rk] = rating_counts.get(rk, 0) + 1
+                lo, hi = _to_float(x.get("indvAimPriceL")), _to_float(x.get("indvAimPriceT"))
+                a = lo if (lo is not None and lo > 0) else hi
+                b = hi if (hi is not None and hi > 0) else lo
+                if a is not None and b is not None and a > 0 and b > 0:
+                    targets.append(((a + b) / 2, (x.get("publishDate") or "")[:10]))
+            report_rows = _raw_report_rows(raw, year, 10)
+        except ProviderError as e:
+            # 降级 akshare（其列映射丢弃目标价，仅聚合评级分布）
+            logger.info(f"东财原始研报获取失败，降级 akshare {code}: {e}")
             try:
-                if tv is not None:
-                    targets.append(float(tv))
-            except (TypeError, ValueError):
-                pass
+                rows = ak.call("stock_research_report_em", category="research", limit=limit, symbol=code)
+            except (ProviderError, Exception) as e2:
+                return _err(symbol, "analyst_consensus", e2)
+            report_count = len(rows)
+            for r in rows:
+                rk = next((r.get(k) for k in ("东财评级", "评级", "最新评级", "投资评级") if r.get(k)), None)
+                if rk:
+                    rating_counts[str(rk)] = rating_counts.get(str(rk), 0) + 1
+            report_rows = rows[:10]
+
+        if targets:
+            prices = [p for p, _ in targets]
+            dates = [d for _, d in targets if d]
+            target_price: dict[str, Any] = {
+                "最低": round(min(prices), 2),
+                "最高": round(max(prices), 2),
+                "平均": round(sum(prices) / len(prices), 2),
+                "样本数": len(prices),
+                "最新日期": max(dates) if dates else None,
+            }
+        else:
+            target_price = {"样本数": 0, "说明": "近期研报均未给出目标价"}
         summary = {
-            "report_count": len(rows),
-            "rating_distribution": rating_counts,
-            "target_price": {
-                "min": min(targets) if targets else None,
-                "max": max(targets) if targets else None,
-                "avg": round(sum(targets) / len(targets), 2) if targets else None,
-                "count": len(targets),
-            },
+            "报告数": report_count,
+            "评级分布": rating_counts,
+            "目标价": target_price,
         }
-        return _ok(symbol, "analyst_consensus", {"summary": summary, "reports": rows[:10]})
+        return _ok(symbol, "analyst_consensus", {"汇总": summary, "研报列表": report_rows})
 
 
 class GetAnnouncementsTool(Tool):

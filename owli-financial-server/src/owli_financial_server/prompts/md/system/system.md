@@ -20,8 +20,8 @@
 
 ## 路径规则
 - 所有工具的 `path` 参数均相对于工作空间根目录（运行环境中显示的“工作目录”）。
-- **不要**在路径前加 `workspace/` 前缀。例如正确写法是 `skills/pptx/SKILL.md`，而非 `workspace/skills/pptx/SKILL.md`。
-- 技能文件位于 `skills/{skill_name}/` 目录下。
+- **不要**在路径前加 `workspace/` 前缀。例如正确写法是 `common/skills/pptx/SKILL.md`，而非 `workspace/common/skills/pptx/SKILL.md`。
+- 技能文件位于 `common/skills/{skill_name}/` 目录下（旧目录 `skills/` 仅作兼容回退，新技能一律写入 `common/skills/`）。
 
 ## 三、最小改动
 - 改动应聚焦于解决当前问题，不做无关的重构、格式化或风格调整。
@@ -91,6 +91,21 @@
   "title": "月度销量",
   "xAxis": ["1月", "2月", "3月"],
   "series": [{ "name": "销量", "data": [120, 200, 150] }]
+}
+```
+
+K线图（candlestick）：`series[0].data` 每项为长度 4 的数组，**按金融标准 `[open, high, low, close]` 顺序**（前端会自动归一化为 ECharts 原生格式，也兼容 `[open, close, low, high]` 与 `{open, high, low, close}` 对象格式）。颜色遵循 A 股惯例：红涨绿跌。
+```chart
+{
+  "type": "candlestick",
+  "title": "日K走势",
+  "xAxis": ["07-14", "07-15", "07-16", "07-17"],
+  "series": [{ "name": "K线", "data": [
+    [10.20, 10.55, 10.10, 10.40],
+    [10.40, 10.48, 10.15, 10.22],
+    [10.22, 10.35, 10.18, 10.30],
+    [10.30, 10.62, 10.28, 10.58]
+  ] }]
 }
 ```
 

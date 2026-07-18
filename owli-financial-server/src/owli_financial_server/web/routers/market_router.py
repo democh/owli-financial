@@ -28,9 +28,9 @@ from ...market.providers import (
     available_providers,
     fetch_bars,
     list_symbols as providers_list_symbols,
+    lookup_stock_name,
 )
 from ...market.providers.base import detect_market, normalize_period, strip_prefix
-from ...market.providers.cache import init_cache
 from ...market.store import get_market_store
 
 logger = logging.getLogger(__name__)
@@ -104,12 +104,7 @@ def _normalize_strategy_signal(
 
 
 def create_market_router(workspace: str) -> APIRouter:
-    """创建行情 REST 路由。workspace 用于初始化磁盘缓存与策略存储。"""
-    # 磁盘缓存初始化
-    try:
-        init_cache(workspace)
-    except Exception as e:
-        logger.warning(f"MarketCache 初始化失败: {e}")
+    """创建行情 REST 路由。workspace 用于初始化策略存储。"""
     # store 初始化（策略/研判落库）
     try:
         get_market_store(workspace)
@@ -173,7 +168,9 @@ def create_market_router(workspace: str) -> APIRouter:
         except ProviderError as e:
             raise HTTPException(status_code=502, detail=str(e))
         response.headers["X-Cache"] = "hit" if cache_hit else "miss"
-        return {"success": True, **snap}
+        # 查本地缓存补股票中文名（未命中返回空串，前端 fallback 显示代码）
+        stock_name = await asyncio.to_thread(lookup_stock_name, symbol)
+        return {"success": True, "name": stock_name, **snap}
 
     @router.post("/api/market/refresh")
     async def refresh_kline(body: dict[str, Any]) -> dict[str, Any]:
@@ -195,7 +192,8 @@ def create_market_router(workspace: str) -> APIRouter:
         except ProviderError as e:
             raise HTTPException(status_code=502, detail=str(e))
         try:
-            market_events.publish({"type": "market_snapshot", **snap})
+            stock_name = await asyncio.to_thread(lookup_stock_name, symbol)
+            market_events.publish({"type": "market_snapshot", "name": stock_name, **snap})
         except Exception:
             pass
         return {"success": True, "bars": len(ctx.bars), "source": ctx.source}

@@ -165,10 +165,6 @@ class FileReadyEvent(BaseModel):
     description: str | None = None
 
 
-class ResetOkEvent(BaseModel):
-    type: Literal["reset_ok"] = "reset_ok"
-
-
 # ── Info 事件 ────────────────────────────────────────
 
 class InfoEvent(BaseModel):
@@ -272,6 +268,14 @@ class ResearchResultEvent(BaseModel):
     type: Literal["research_result"] = "research_result"
     symbol: str
     section: str  # reports / consensus / announcements / news / dragon_tiger
+    data: Any = None
+
+
+class SentimentResultEvent(BaseModel):
+    """个股情绪分析简报事件（跨维度聚合：资金面+量价+龙虎榜+新闻舆情）。"""
+    type: Literal["sentiment_result"] = "sentiment_result"
+    symbol: str
+    section: str  # stock_sentiment
     data: Any = None
 
 
@@ -430,7 +434,6 @@ ServerEvent = Union[
     DoneEvent,
     ErrorEvent,
     FileReadyEvent,
-    ResetOkEvent,
     SkillListEvent,
     SkillUpdatedEvent,
     MemoryListResultEvent,
@@ -444,6 +447,7 @@ ServerEvent = Union[
     FundamentalResultEvent,
     MacroResultEvent,
     ResearchResultEvent,
+    SentimentResultEvent,
     SessionCreatedEvent,
     SessionSwitchedEvent,
     SessionListEvent,
@@ -457,11 +461,11 @@ ALL_EVENT_MODELS: list[type[BaseModel]] = [
     ToolCallEvent, ToolResultEvent, SeparatorEvent,
     ContextCompressedEvent, CompressResultEvent,
     PlanCreatedEvent, PlanUpdateEvent,
-    DoneEvent, ErrorEvent, FileReadyEvent, ResetOkEvent,
+    DoneEvent, ErrorEvent, FileReadyEvent,
     SkillListEvent, SkillUpdatedEvent, MemoryListResultEvent,
     ConversationHistoryEvent, ConfirmationRequestEvent,
     FileOpenedEvent, FileWrittenEvent, FileEditedEvent, FileChangeEvent, VerifyResultEvent,
-    FundamentalResultEvent, MacroResultEvent, ResearchResultEvent,
+    FundamentalResultEvent, MacroResultEvent, ResearchResultEvent, SentimentResultEvent,
     SessionCreatedEvent, SessionSwitchedEvent, SessionListEvent,
     TurnCompleteEvent,
 ]

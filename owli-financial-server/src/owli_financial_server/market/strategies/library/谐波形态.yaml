@@ -1,0 +1,37 @@
+name: 谐波形态
+description: Gartley/Bat/Crab 谐波形态，D 点 PRZ 潜在反转区精准进出场
+timeframes: [1d, 60m]
+inputs:
+  min_confidence: 0.66
+signals:
+  - when: "harmonic.get('trigger') is not None and harmonic.get('direction') == 'bull'"
+    emit:
+      direction: long
+      confidence: 0.66
+      horizon: medium
+      rationale_hint: 谐波形态 D 点 PRZ 反转确认，斐波那契比例收敛买点
+      entry: close
+      stop_loss: "harmonic['stop'] if harmonic.get('stop') else low"
+      take_profit:
+        - "harmonic['target1'] if harmonic.get('target1') else close * 1.08"
+        - "harmonic['target2'] if harmonic.get('target2') else close * 1.15"
+  - when: "harmonic.get('trigger') is not None and harmonic.get('direction') == 'bear'"
+    emit:
+      direction: short
+      confidence: 0.66
+      horizon: medium
+      rationale_hint: 谐波形态 D 点 PRZ 反转确认，斐波那契比例收敛卖点
+      entry: close
+      stop_loss: "harmonic['stop'] if harmonic.get('stop') else high"
+      take_profit:
+        - "harmonic['target1'] if harmonic.get('target1') else close * 0.92"
+        - "harmonic['target2'] if harmonic.get('target2') else close * 0.85"
+drawings:
+  - kind: zone
+    from_structure: harmonic_prz
+    label: PRZ 反转区
+    style:
+      color: "#f59e0b"
+llm:
+  system_hint: 谐波形态依赖精确的斐波那契比例（B/D 对 XA 回撤、D 对 BC 投影）；PRZ 是区域不是点，需等反转 K 线确认
+  fields: [narrative, risk]
