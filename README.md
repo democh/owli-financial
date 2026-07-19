@@ -531,6 +531,20 @@ rules:
 - **HITL 确认**：高风险操作在 UI 弹出确认对话框
 - **设置面板**：运行时调整 LLM 模型、温度、Agent 参数等
 
+### 界面截图
+
+#### K 线行情分析
+
+![K线行情分析](docs/images/kline.png)
+
+#### 基本面分析
+
+![基本面分析](docs/images/基本面.png)
+
+#### 情绪分析
+
+![情绪分析](docs/images/情绪.png)
+
 ---
 
 ## WebSocket 协议
